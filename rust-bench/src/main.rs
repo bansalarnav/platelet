@@ -61,8 +61,10 @@ fn main() {
         };
         let text = fs::read_to_string(&args[3]).unwrap();
         let iters: usize = args.get(4).map_or(1000, |s| s.parse().unwrap());
-        let mut toks = 0;
-        for _ in 0..20 {
+        let t = Instant::now();
+        let mut toks = black_box(ft.encode_with_special_tokens(&text, true).unwrap().len());
+        let first = t.elapsed().as_nanos();
+        for _ in 0..3 {
             toks = black_box(ft.encode_with_special_tokens(&text, true).unwrap().len());
         }
         let mut times = Vec::with_capacity(iters);
@@ -73,7 +75,7 @@ fn main() {
         }
         let mbs = |ns: u128| text.len() as f64 * 1e3 / ns as f64;
         let best = *times.iter().min().unwrap();
-        println!("fastokens best={:.1} med={:.1} MB/s toks={toks}", mbs(best), mbs(median(times)));
+        println!("fastokens first={:.1} best={:.1} med={:.1} MB/s toks={toks}", mbs(first), mbs(best), mbs(median(times)));
         return;
     }
 

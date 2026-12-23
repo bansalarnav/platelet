@@ -189,10 +189,46 @@ fn nfc_compose_pair(a: u32, b: u32) -> u32 {
     0u32
 }
 
+/// NFC-normalizes `data`. An ASCII byte followed by another never changes, so ASCII is copied in
+/// bulk and only non-ASCII runs, each with the ASCII byte it may compose with, are normalized.
+@overflow(wrap)
+pub fn nfc_normalize(data: [u8]) -> Vec<u8> {
+    let n = data.len()
+    let out: Vec<u8> = Vec.with_capacity_u8(n + 16u64)
+    let copied: u64 = 0u64
+    let i: u64 = 0u64
+    let v_hi = std.simd.u8x32.splat(128u8)
+    while i < n {
+        if i + 32u64 <= n {
+            let m = std.simd.boolx32.bitmask(std.simd.u8x32.load(data, i) >= v_hi)
+            if m == 0u32 {
+                i += 32u64
+                continue
+            }
+            i += std.u32.trailing_zeros(m).to_u64()
+        } else if data[i] < 128u8 {
+            i += 1u64
+            continue
+        }
+        let run_end = i
+        while run_end < n && data[run_end] >= 128u8 { run_end += 1u64 }
+        let run_start = if i > copied { i - 1u64 } else { i }
+        if needs_nfc(data[run_start..run_end]) {
+            out.push_bytes(data[copied..run_start])
+            let norm = nfc_normalize_run(data[run_start..run_end])
+            out.push_bytes(norm)
+            copied = run_end
+        }
+        i = run_end
+    }
+    out.push_bytes(data[copied..n])
+    out
+}
+
 /// Full Unicode NFC normalization for UTF-8 bytes (slow path, only called when `needs_nfc` is true).
 @cold
 @overflow(wrap)
-pub fn nfc_normalize(data: [u8]) -> Vec<u8> {
+fn nfc_normalize_run(data: [u8]) -> Vec<u8> {
     let n = data.len()
     let cps: Vec<u32> = Vec.with_capacity(n)
     let i: u64 = 0u64

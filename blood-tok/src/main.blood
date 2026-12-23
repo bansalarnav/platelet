@@ -440,10 +440,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Loa
     if args.len() >= 3u64 && args[0u64] == "--bench-1t" {
         let tok = Tokenizer.from_file(args[1u64])?
         let data = std.sys.Fs.read(args[2u64]) catch { _ => fail LoadError { msg: "read bench text" } }
-        let iters: u64 = 700u64
+        let iters: u64 = if data.len() < 600000u64 { 700u64 } else { 40u64 }
         let sess = Session.new()
         let toks: u64 = 0u64
-        for _ in 0u64..20u64 {
+        let t_first = std.perf.now_ns()
+        toks = tok.encode_with_session(data, mut sess).len().black_box()
+        let first_s = fmt_f1(data.len().to_f64() * 1e3 / (std.perf.now_ns() - t_first).to_f64())
+        for _ in 0u64..3u64 {
             toks = tok.encode_with_session(data, mut sess).len().black_box()
         }
         let times: Vec<u64> = Vec.with_capacity(iters)
@@ -458,7 +461,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Loa
         let bytes = data.len().to_f64() * 1e3
         let best_s = fmt_f1(bytes / best.to_f64())
         let med_s = fmt_f1(bytes / med.to_f64())
-        out_str("blood best=$best_s med=$med_s MB/s toks=$toks\n")
+        out_str("blood first=$first_s best=$best_s med=$med_s MB/s toks=$toks\n")
         return 0u8
     }
     if args.len() > 0u64 && args[0u64] == "--verify-all" {

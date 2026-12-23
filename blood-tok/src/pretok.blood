@@ -865,9 +865,9 @@ fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 }
 
 /// Pure LEAF zero-spill 2-wide pipelined AVX2 + cache runner for Qwen3 (EXACT V20 — ZERO REGRESSION!).
-@inline(never)
+@inline(always)
 @overflow(wrap)
-fn encode_fast_run(
+fn encode_fast_run_body(
     data: [u8],
     start_pos: u64,
     seg_end: u64,
@@ -875,8 +875,12 @@ fn encode_fast_run(
     mc: [u64],
     lt: [u32],
     mut dst: [u32],
+    c_shift: u64,
+    c_mask: u64,
+    c_salloc: u64,
+    c_malloc: u64,
 ) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
         return (start_pos, 0u64, 0u64)
     }
     let limit = seg_end - 80u64
@@ -900,9 +904,9 @@ fn encode_fast_run(
                 let len1 = k2 - k1
                 if (len0 | len1) > 7u64 { break }
                 let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let sk0 = sc[sl0]
                 let tv0 = sc[sl0 + 1u64]
                 let sk1 = sc[sl1]
@@ -920,7 +924,7 @@ fn encode_fast_run(
             if len <= 7u64 {
                 let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
                 let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
                 let slot = idx << 1u64
                 let val: u64 = 0u64
                 if sc[slot] == ckey {
@@ -928,7 +932,7 @@ fn encode_fast_run(
                 } else if sc[slot + 2u64] == ckey {
                     val = sc[slot + 3u64]
                 } else {
-                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 1u64
@@ -939,7 +943,7 @@ fn encode_fast_run(
                             break
                         }
                         if dk == 0u64 { break }
-                        didx = (didx + 1u64) & SCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -969,7 +973,7 @@ fn encode_fast_run(
                 let tail_len = len - 8u64
                 let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
                 let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> c_shift) & c_mask
                 let slot = idx << 2u64
                 let mv0: u64 = 0u64
                 let mv1: u64 = 0u64
@@ -980,7 +984,7 @@ fn encode_fast_run(
                     mv0 = mc[slot + 6u64]
                     mv1 = mc[slot + 7u64]
                 } else {
-                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 2u64
@@ -992,7 +996,7 @@ fn encode_fast_run(
                             break
                         }
                         if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & MCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -1026,7 +1030,7 @@ fn encode_fast_run(
                 }
             } else {
                 if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[SCACHE_ALLOC + len]
+                    let sval = sc[c_salloc + len]
                     if sval != 0u64 {
                         if sval < 262144u64 {
                             dst[n_out] = sval.to_u32()
@@ -1057,10 +1061,9 @@ fn encode_fast_run(
     (pos, n_out, 0u64)
 }
 
-/// Pure LEAF zero-spill 2-wide pipelined AVX2 + cache runner for Llama 3 / cl100k!
 @inline(never)
 @overflow(wrap)
-fn encode_fast_run_llama3(
+fn encode_fast_run_small(
     data: [u8],
     start_pos: u64,
     seg_end: u64,
@@ -1069,7 +1072,57 @@ fn encode_fast_run_llama3(
     lt: [u32],
     mut dst: [u32],
 ) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+    encode_fast_run_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_big(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_body(data, start_pos, seg_end, sc, mc, lt, mut dst, BIG_CACHE_SHIFT, BIG_CACHE_MASK, BIG_SCACHE_ALLOC, BIG_MCACHE_ALLOC)
+}
+
+@inline(always)
+fn encode_fast_run(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if sc.len() >= BIG_SCACHE_ALLOC + 64u64 {
+        encode_fast_run_big(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    } else {
+        encode_fast_run_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    }
+}
+
+/// Pure LEAF zero-spill 2-wide pipelined AVX2 + cache runner for Llama 3 / cl100k!
+@inline(always)
+@overflow(wrap)
+fn encode_fast_run_llama3_body(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+    c_shift: u64,
+    c_mask: u64,
+    c_salloc: u64,
+    c_malloc: u64,
+) -> (u64, u64, u64) {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
         return (start_pos, 0u64, 0u64)
     }
     let limit = seg_end - 80u64
@@ -1093,9 +1146,9 @@ fn encode_fast_run_llama3(
                 let len1 = k2 - k1
                 if (len0 | len1) > 7u64 { break }
                 let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let sk0 = sc[sl0]
                 let tv0 = sc[sl0 + 1u64]
                 let sk1 = sc[sl1]
@@ -1113,7 +1166,7 @@ fn encode_fast_run_llama3(
             if len <= 7u64 {
                 let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
                 let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
                 let slot = idx << 1u64
                 let val: u64 = 0u64
                 if sc[slot] == ckey {
@@ -1121,7 +1174,7 @@ fn encode_fast_run_llama3(
                 } else if sc[slot + 2u64] == ckey {
                     val = sc[slot + 3u64]
                 } else {
-                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 1u64
@@ -1132,7 +1185,7 @@ fn encode_fast_run_llama3(
                             break
                         }
                         if dk == 0u64 { break }
-                        didx = (didx + 1u64) & SCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -1162,7 +1215,7 @@ fn encode_fast_run_llama3(
                 let tail_len = len - 8u64
                 let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
                 let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> c_shift) & c_mask
                 let slot = idx << 2u64
                 let mv0: u64 = 0u64
                 let mv1: u64 = 0u64
@@ -1173,7 +1226,7 @@ fn encode_fast_run_llama3(
                     mv0 = mc[slot + 6u64]
                     mv1 = mc[slot + 7u64]
                 } else {
-                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 2u64
@@ -1185,7 +1238,7 @@ fn encode_fast_run_llama3(
                             break
                         }
                         if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & MCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -1219,7 +1272,7 @@ fn encode_fast_run_llama3(
                 }
             } else {
                 if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[SCACHE_ALLOC + len]
+                    let sval = sc[c_salloc + len]
                     if sval != 0u64 {
                         if sval < 262144u64 {
                             dst[n_out] = sval.to_u32()
@@ -1248,6 +1301,51 @@ fn encode_fast_run_llama3(
         pos += k
     }
     (pos, n_out, 0u64)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_llama3_small(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_llama3_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_llama3_big(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_llama3_body(data, start_pos, seg_end, sc, mc, lt, mut dst, BIG_CACHE_SHIFT, BIG_CACHE_MASK, BIG_SCACHE_ALLOC, BIG_MCACHE_ALLOC)
+}
+
+@inline(always)
+fn encode_fast_run_llama3(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if sc.len() >= BIG_SCACHE_ALLOC + 64u64 {
+        encode_fast_run_llama3_big(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    } else {
+        encode_fast_run_llama3_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    }
 }
 
 @inline(always)
@@ -1294,7 +1392,7 @@ fn encode_seg_simd_sess(
     mut sess: Session,
     mut out: Vec<u32>,
 ) -> bool {
-    if seg_end > data.len() || sess.scache.len() < SCACHE_TOTAL || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
+    if seg_end > data.len() || sess.scache.len() < SCACHE_ALLOC + 64u64 || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
         return false
     }
     let dst_buf = std.mem.take(mut sess.chunk_out)
@@ -1385,7 +1483,7 @@ fn encode_seg_llama3_sess(
     mut sess: Session,
     mut out: Vec<u32>,
 ) {
-    if seg_end > data.len() || sess.scache.len() < SCACHE_TOTAL || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
+    if seg_end > data.len() || sess.scache.len() < SCACHE_ALLOC + 64u64 || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
         return
     }
     let dst_buf = std.mem.take(mut sess.chunk_out)
@@ -2245,9 +2343,9 @@ fn next_piece_digits_gpt2(data: [u8], pos: u64, end: u64) -> u64 {
 }
 
 /// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for Digits(individual) + ByteLevel!
-@inline(never)
+@inline(always)
 @overflow(wrap)
-fn encode_fast_run_digits_gpt2(
+fn encode_fast_run_digits_gpt2_body(
     data: [u8],
     start_pos: u64,
     seg_end: u64,
@@ -2255,8 +2353,12 @@ fn encode_fast_run_digits_gpt2(
     mc: [u64],
     lt: [u32],
     mut dst: [u32],
+    c_shift: u64,
+    c_mask: u64,
+    c_salloc: u64,
+    c_malloc: u64,
 ) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
         return (start_pos, 0u64, 0u64)
     }
     let limit = seg_end - 80u64
@@ -2278,9 +2380,9 @@ fn encode_fast_run_digits_gpt2(
                 let len1 = k2 - k1
                 if (len0 | len1) > 7u64 { break }
                 let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let sk0 = sc[sl0]
                 let tv0 = sc[sl0 + 1u64]
                 let sk1 = sc[sl1]
@@ -2298,7 +2400,7 @@ fn encode_fast_run_digits_gpt2(
             if len <= 7u64 {
                 let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
                 let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
                 let slot = idx << 1u64
                 let val: u64 = 0u64
                 if sc[slot] == ckey {
@@ -2306,7 +2408,7 @@ fn encode_fast_run_digits_gpt2(
                 } else if sc[slot + 2u64] == ckey {
                     val = sc[slot + 3u64]
                 } else {
-                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 1u64
@@ -2317,7 +2419,7 @@ fn encode_fast_run_digits_gpt2(
                             break
                         }
                         if dk == 0u64 { break }
-                        didx = (didx + 1u64) & SCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2347,7 +2449,7 @@ fn encode_fast_run_digits_gpt2(
                 let tail_len = len - 8u64
                 let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
                 let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> c_shift) & c_mask
                 let slot = idx << 2u64
                 let mv0: u64 = 0u64
                 let mv1: u64 = 0u64
@@ -2358,7 +2460,7 @@ fn encode_fast_run_digits_gpt2(
                     mv0 = mc[slot + 6u64]
                     mv1 = mc[slot + 7u64]
                 } else {
-                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 2u64
@@ -2370,7 +2472,7 @@ fn encode_fast_run_digits_gpt2(
                             break
                         }
                         if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & MCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2404,7 +2506,7 @@ fn encode_fast_run_digits_gpt2(
                 }
             } else {
                 if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[SCACHE_ALLOC + len]
+                    let sval = sc[c_salloc + len]
                     if sval != 0u64 {
                         if sval < 262144u64 {
                             dst[n_out] = sval.to_u32()
@@ -2435,12 +2537,57 @@ fn encode_fast_run_digits_gpt2(
     (pos, n_out, 0u64)
 }
 
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_digits_gpt2_small(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_digits_gpt2_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_digits_gpt2_big(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_digits_gpt2_body(data, start_pos, seg_end, sc, mc, lt, mut dst, BIG_CACHE_SHIFT, BIG_CACHE_MASK, BIG_SCACHE_ALLOC, BIG_MCACHE_ALLOC)
+}
+
+@inline(always)
+fn encode_fast_run_digits_gpt2(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if sc.len() >= BIG_SCACHE_ALLOC + 64u64 {
+        encode_fast_run_digits_gpt2_big(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    } else {
+        encode_fast_run_digits_gpt2_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    }
+}
+
 /// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for GPT-2!
 /// Uses `scache`/`mcache` inline spill (`cnt == 7`) for all `len <= 15` (zero exits on 4..15-token pieces!)
 /// and SIMD pure-space / `\n + spaces` / `\n\n + spaces` emission.
-@inline(never)
+@inline(always)
 @overflow(wrap)
-fn encode_fast_run_gpt2(
+fn encode_fast_run_gpt2_body(
     data: [u8],
     start_pos: u64,
     seg_end: u64,
@@ -2451,8 +2598,12 @@ fn encode_fast_run_gpt2(
     lf_tok: u32,
     lf2_tok: u32,
     mut dst: [u32],
+    c_shift: u64,
+    c_mask: u64,
+    c_salloc: u64,
+    c_malloc: u64,
 ) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
         return (start_pos, 0u64, 0u64)
     }
     let limit = seg_end - 80u64
@@ -2477,9 +2628,9 @@ fn encode_fast_run_gpt2(
                 let len1 = k2 - k1
                 if (len0 | len1) > 7u64 { break }
                 let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let sk0 = sc[sl0]
                 let tv0 = sc[sl0 + 1u64]
                 let sk1 = sc[sl1]
@@ -2533,7 +2684,7 @@ fn encode_fast_run_gpt2(
             if len <= 7u64 {
                 let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
                 let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
                 let slot = idx << 1u64
                 let val: u64 = 0u64
                 if sc[slot] == ckey {
@@ -2541,7 +2692,7 @@ fn encode_fast_run_gpt2(
                 } else if sc[slot + 2u64] == ckey {
                     val = sc[slot + 3u64]
                 } else {
-                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 1u64
@@ -2552,7 +2703,7 @@ fn encode_fast_run_gpt2(
                             break
                         }
                         if dk == 0u64 { break }
-                        didx = (didx + 1u64) & SCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2582,7 +2733,7 @@ fn encode_fast_run_gpt2(
                 let tail_len = len - 8u64
                 let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
                 let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> c_shift) & c_mask
                 let slot = idx << 2u64
                 let mv0: u64 = 0u64
                 let mv1: u64 = 0u64
@@ -2593,7 +2744,7 @@ fn encode_fast_run_gpt2(
                     mv0 = mc[slot + 6u64]
                     mv1 = mc[slot + 7u64]
                 } else {
-                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 2u64
@@ -2605,7 +2756,7 @@ fn encode_fast_run_gpt2(
                             break
                         }
                         if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & MCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2648,10 +2799,64 @@ fn encode_fast_run_gpt2(
     (pos, n_out, 0u64)
 }
 
-/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for GPT-4o (o200k)!
 @inline(never)
 @overflow(wrap)
-fn encode_fast_run_o200k(
+fn encode_fast_run_gpt2_small(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    space_tok: u32,
+    lf_tok: u32,
+    lf2_tok: u32,
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_gpt2_body(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_gpt2_big(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    space_tok: u32,
+    lf_tok: u32,
+    lf2_tok: u32,
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_gpt2_body(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst, BIG_CACHE_SHIFT, BIG_CACHE_MASK, BIG_SCACHE_ALLOC, BIG_MCACHE_ALLOC)
+}
+
+@inline(always)
+fn encode_fast_run_gpt2(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    space_tok: u32,
+    lf_tok: u32,
+    lf2_tok: u32,
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if sc.len() >= BIG_SCACHE_ALLOC + 64u64 {
+        encode_fast_run_gpt2_big(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
+    } else {
+        encode_fast_run_gpt2_small(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
+    }
+}
+
+/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for GPT-4o (o200k)!
+@inline(always)
+@overflow(wrap)
+fn encode_fast_run_o200k_body(
     data: [u8],
     start_pos: u64,
     seg_end: u64,
@@ -2659,8 +2864,12 @@ fn encode_fast_run_o200k(
     mc: [u64],
     lt: [u32],
     mut dst: [u32],
+    c_shift: u64,
+    c_mask: u64,
+    c_salloc: u64,
+    c_malloc: u64,
 ) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
         return (start_pos, 0u64, 0u64)
     }
     let limit = seg_end - 80u64
@@ -2682,9 +2891,9 @@ fn encode_fast_run_o200k(
                 let len1 = k2 - k1
                 if (len0 | len1) > 7u64 { break }
                 let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let sk0 = sc[sl0]
                 let tv0 = sc[sl0 + 1u64]
                 let sk1 = sc[sl1]
@@ -2702,7 +2911,7 @@ fn encode_fast_run_o200k(
             if len <= 7u64 {
                 let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
                 let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
                 let slot = idx << 1u64
                 let val: u64 = 0u64
                 if sc[slot] == ckey {
@@ -2710,7 +2919,7 @@ fn encode_fast_run_o200k(
                 } else if sc[slot + 2u64] == ckey {
                     val = sc[slot + 3u64]
                 } else {
-                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 1u64
@@ -2721,7 +2930,7 @@ fn encode_fast_run_o200k(
                             break
                         }
                         if dk == 0u64 { break }
-                        didx = (didx + 1u64) & SCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2751,7 +2960,7 @@ fn encode_fast_run_o200k(
                 let tail_len = len - 8u64
                 let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
                 let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> c_shift) & c_mask
                 let slot = idx << 2u64
                 let mv0: u64 = 0u64
                 let mv1: u64 = 0u64
@@ -2762,7 +2971,7 @@ fn encode_fast_run_o200k(
                     mv0 = mc[slot + 6u64]
                     mv1 = mc[slot + 7u64]
                 } else {
-                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 2u64
@@ -2774,7 +2983,7 @@ fn encode_fast_run_o200k(
                             break
                         }
                         if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & MCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2808,7 +3017,7 @@ fn encode_fast_run_o200k(
                 }
             } else {
                 if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[SCACHE_ALLOC + len]
+                    let sval = sc[c_salloc + len]
                     if sval != 0u64 {
                         if sval < 262144u64 {
                             dst[n_out] = sval.to_u32()
@@ -2839,10 +3048,9 @@ fn encode_fast_run_o200k(
     (pos, n_out, 0u64)
 }
 
-/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for DeepSeek-V3!
 @inline(never)
 @overflow(wrap)
-fn encode_fast_run_deepseek(
+fn encode_fast_run_o200k_small(
     data: [u8],
     start_pos: u64,
     seg_end: u64,
@@ -2851,7 +3059,57 @@ fn encode_fast_run_deepseek(
     lt: [u32],
     mut dst: [u32],
 ) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+    encode_fast_run_o200k_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_o200k_big(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_o200k_body(data, start_pos, seg_end, sc, mc, lt, mut dst, BIG_CACHE_SHIFT, BIG_CACHE_MASK, BIG_SCACHE_ALLOC, BIG_MCACHE_ALLOC)
+}
+
+@inline(always)
+fn encode_fast_run_o200k(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if sc.len() >= BIG_SCACHE_ALLOC + 64u64 {
+        encode_fast_run_o200k_big(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    } else {
+        encode_fast_run_o200k_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    }
+}
+
+/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for DeepSeek-V3!
+@inline(always)
+@overflow(wrap)
+fn encode_fast_run_deepseek_body(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+    c_shift: u64,
+    c_mask: u64,
+    c_salloc: u64,
+    c_malloc: u64,
+) -> (u64, u64, u64) {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
         return (start_pos, 0u64, 0u64)
     }
     let limit = seg_end - 80u64
@@ -2873,9 +3131,9 @@ fn encode_fast_run_deepseek(
                 let len1 = k2 - k1
                 if (len0 | len1) > 7u64 { break }
                 let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK) << 1u64
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
                 let sk0 = sc[sl0]
                 let tv0 = sc[sl0 + 1u64]
                 let sk1 = sc[sl1]
@@ -2893,7 +3151,7 @@ fn encode_fast_run_deepseek(
             if len <= 7u64 {
                 let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
                 let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
                 let slot = idx << 1u64
                 let val: u64 = 0u64
                 if sc[slot] == ckey {
@@ -2901,7 +3159,7 @@ fn encode_fast_run_deepseek(
                 } else if sc[slot + 2u64] == ckey {
                     val = sc[slot + 3u64]
                 } else {
-                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 1u64
@@ -2912,7 +3170,7 @@ fn encode_fast_run_deepseek(
                             break
                         }
                         if dk == 0u64 { break }
-                        didx = (didx + 1u64) & SCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2942,7 +3200,7 @@ fn encode_fast_run_deepseek(
                 let tail_len = len - 8u64
                 let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
                 let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> c_shift) & c_mask
                 let slot = idx << 2u64
                 let mv0: u64 = 0u64
                 let mv1: u64 = 0u64
@@ -2953,7 +3211,7 @@ fn encode_fast_run_deepseek(
                     mv0 = mc[slot + 6u64]
                     mv1 = mc[slot + 7u64]
                 } else {
-                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let didx = (idx + 2u64) & c_mask
                     let found = false
                     loop {
                         let dslot = didx << 2u64
@@ -2965,7 +3223,7 @@ fn encode_fast_run_deepseek(
                             break
                         }
                         if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & MCACHE_MASK
+                        didx = (didx + 1u64) & c_mask
                     }
                     if !found { return (pos + k, n_out, pos + next_k) }
                 }
@@ -2999,7 +3257,7 @@ fn encode_fast_run_deepseek(
                 }
             } else {
                 if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[SCACHE_ALLOC + len]
+                    let sval = sc[c_salloc + len]
                     if sval != 0u64 {
                         if sval < 262144u64 {
                             dst[n_out] = sval.to_u32()
@@ -3030,6 +3288,51 @@ fn encode_fast_run_deepseek(
     (pos, n_out, 0u64)
 }
 
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_deepseek_small(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_deepseek_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+}
+
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run_deepseek_big(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    encode_fast_run_deepseek_body(data, start_pos, seg_end, sc, mc, lt, mut dst, BIG_CACHE_SHIFT, BIG_CACHE_MASK, BIG_SCACHE_ALLOC, BIG_MCACHE_ALLOC)
+}
+
+@inline(always)
+fn encode_fast_run_deepseek(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    lt: [u32],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if sc.len() >= BIG_SCACHE_ALLOC + 64u64 {
+        encode_fast_run_deepseek_big(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    } else {
+        encode_fast_run_deepseek_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
+    }
+}
+
 /// 64-byte AVX2 + 2-wide pipelined cache runner for GPT-2, GPT-4o, and DeepSeek-V3!
 @inline(never)
 @overflow(wrap)
@@ -3042,7 +3345,7 @@ fn encode_seg_variant_sess(
     mut sess: Session,
     mut out: Vec<u32>,
 ) {
-    if seg_end > data.len() || sess.scache.len() < SCACHE_TOTAL || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
+    if seg_end > data.len() || sess.scache.len() < SCACHE_ALLOC + 64u64 || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
         return
     }
     let dst_buf = std.mem.take(mut sess.chunk_out)
@@ -3235,7 +3538,7 @@ fn encode_meta_raw_miss(
     let idx = idx0
     if is_short && can_cache {
         let sc = sess.scache.view_of()
-        if sc.len() >= SCACHE_U64S {
+        if sc.len() >= SCACHE_ALLOC {
             loop {
                 let slot = idx << 1u64
                 let k = sc[slot]
@@ -3244,12 +3547,12 @@ fn encode_meta_raw_miss(
                     return
                 }
                 if k == 0u64 { break }
-                idx = (idx + 1u64) & SCACHE_MASK
+                idx = (idx + 1u64) & sess.c_mask
             }
         }
     } else if !is_short && can_cache {
         let mc = sess.mcache.view_of()
-        if mc.len() >= MCACHE_U64S {
+        if mc.len() >= MCACHE_ALLOC {
             loop {
                 let slot = idx << 2u64
                 let slot_hi = mc[slot + 1u64]
@@ -3258,7 +3561,7 @@ fn encode_meta_raw_miss(
                     return
                 }
                 if slot_hi == 0u64 { break }
-                idx = (idx + 1u64) & MCACHE_MASK
+                idx = (idx + 1u64) & sess.c_mask
             }
         }
     }
@@ -3327,7 +3630,7 @@ fn emit_raw_meta_word(
     if lead_sp <= 1u64 && wlen >= 1u64 && wlen <= 7u64 && tok.vocab_size <= 262144u64 {
         let packed = pack_le_small(data, wstart, wlen)
         let ckey = (1u64 << 63u64) | (lead_sp << 62u64) | (wlen << 56u64) | packed
-        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> sess.c_shift) & sess.c_mask
         let slot = idx << 1u64
         if sess.scache[slot] == ckey {
             emit_sval(sess.scache[slot + 1u64], sess.l_toks, mut out)
@@ -3338,6 +3641,7 @@ fn emit_raw_meta_word(
             return
         }
         encode_meta_raw_miss(tok, data, wstart, wlen, lead_sp, true, ckey, 0u64, 0u64, idx, mut sess, mut out)
+        sess.recycle_if_full()
         return
     }
     if lead_sp <= 1u64 && wlen >= 8u64 && wlen <= 15u64 && tok.vocab_size <= 262144u64 {
@@ -3345,7 +3649,7 @@ fn emit_raw_meta_word(
         let tail_len = wlen - 8u64
         let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(data, wstart + 8u64, tail_len) }
         let hi = (1u64 << 63u64) | (lead_sp << 62u64) | (wlen << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.c_shift) & sess.c_mask
         let slot = idx << 2u64
         if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
             emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], sess.l_toks, mut out)
@@ -3356,6 +3660,7 @@ fn emit_raw_meta_word(
             return
         }
         encode_meta_raw_miss(tok, data, wstart, wlen, lead_sp, false, 0u64, lo, hi, idx, mut sess, mut out)
+        sess.recycle_if_full()
         return
     }
     // Fallback for multi-space prefix or long words (> 15 raw bytes) -> build in norm_buf and hit lcache/scache!
@@ -3455,7 +3760,7 @@ fn emit_meta_piece_fast(
     if len <= 7u64 {
         let packed = pack_le_small(data, start, len)
         let ckey = (len << 56u64) | packed
-        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> sess.c_shift) & sess.c_mask
         let slot = idx << 1u64
         if sess.scache[slot] == ckey {
             emit_sval(sess.scache[slot + 1u64], sess.l_toks, mut out)
@@ -3466,6 +3771,7 @@ fn emit_meta_piece_fast(
             return
         }
         encode_short_slow(tok, data, start, len, packed, ckey, idx, mut sess, mut out)
+        sess.recycle_if_full()
         return
     }
     if len <= 15u64 {
@@ -3473,7 +3779,7 @@ fn emit_meta_piece_fast(
         let tail_len = len - 8u64
         let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(data, start + 8u64, tail_len) }
         let hi = (len << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
+        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.c_shift) & sess.c_mask
         let slot = idx << 2u64
         if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
             emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], sess.l_toks, mut out)
@@ -3484,6 +3790,7 @@ fn emit_meta_piece_fast(
             return
         }
         encode_med_slow(tok, data, start, len, lo, hi, idx, mut sess, mut out)
+        sess.recycle_if_full()
         return
     }
     encode_long_piece(tok, data, start, end, mut sess, mut out)
