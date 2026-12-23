@@ -1,0 +1,43 @@
+<|im_start|>user
+Doc #10 (tag=alpha_3):
+ncluding checks that catch shard-ordering mistakes.
+
+### 3. Generate with the full Qwen3-32B model
+
+Load weights incrementally into their destination shards without retaining
+multiple full host copies. Implement prefill, KV allocation, cached decode,
+sharded embeddings/output projection, greedy sampling, and EOS handling.
+Preallocate reusable buffers and use bounded prefill chunks.
+
+Done when the CLI generates useful text across all four GPUs, memory fits the
+configured context budget, and cached decoding passes numerical comparisons.
+Support TP4 and TP2 / PP2 before calling distributed execution complete.
+
+### 4. Make single-request inference reliable and measurable
+
+Add conversation formatting, sampling controls, streaming, cancellation, and
+clear capacity errors. Measure startup separately from warm execution. Profile
+kernel time, communication, CPU scheduling, and synchronization before tuning.
+
+Done when repeated multi-turn sessions work and matched benchmark runs report
+TTFT, decode speed, prompt processing, and peak per-GPU memory use.
+
+### 5. Add scheduling and serving
+
+Add a thin HTTP interface, multiple sessions, memory admission, and continuous
+batching. Develop pipeline microbatch scheduling and chunked prefill as explicit
+policies, with batch size, communication tile size, and pipeline depth as
+separate parameters (see "Execution choices are parameters, not constants").
+Introduce a cache allocator that can support batching and later prefix reuse
+without exposing allocation details to callers.
+
+Done when mixed-length workloads, cancellation, overload, and recovery behave
+predictably. Compare latency and throughput at matched precision and memory
+budgets, not just aggregate tokens per second.
+
+### 6. Test extensibility and grow toward the original models
+
+Add a second architecture to validate the adapter interfaces, using
+`thinkingmachines/Inkling-2-Mini` (~26.4B physical parameters, ~3.4B active /
+~5.4B e
+<|im_end|>

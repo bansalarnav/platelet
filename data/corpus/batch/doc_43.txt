@@ -1,0 +1,59 @@
+<|im_start|>user
+Doc #43 (tag=alpha_1):
+            let d = diff(&r.output_tokens, &out["layer-local"].output_tokens);
+                println!(
+                    "{c},{rep},{mode},{:.3},{:.6},{},{d}",
+                    r.aggregate_output_tok_s,
+                    r.total_elapsed_s,
+                    diff(&r.output_tokens, &out["dma"].output_tokens)
+                );
+                if mode == "layer-stream" && d != 0 {
+                    return Err("layer reduction mismatch".into());
+                }
+            }
+            order.reverse();
+        }
+    }
+    engine.set_boundary("dma")
+}
+
+fn arrivals(engine: &mut PipelineEngine, check: bool) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    let mut expected = vec![];
+    for (i, len) in [9, 29, 24, 37, 11, 16].into_iter().enumerate() {
+        let p = prompts(i + 1, len).pop().unwrap();
+        let (reply, read) = mpsc::channel();
+        let output = engine
+            .generate_batch(std::slice::from_ref(&p), 3, false)?
+            .output_tokens
+            .pop()
+            .unwrap();
+        expected.push((read, output));
+        tx.send(Request {
+            prompt: p,
+            limit: 3,
+            stop_on_eos: false,
+            reply,
+        })
+        .unwrap();
+    }
+    drop(tx);
+    engine.serve(rx, 2, true)?;
+    for (r, e) in expected {
+        assert_eq!(r.into_iter().map(|t| t.unwrap().id).collect::<Vec<_>>(), e);
+    }
+    eprintln!("six mixed requests on two KV rows match isolated generation");
+    println!(
+        "load,rep,refill,tok_s,elapsed_ms,ttft50_ms,ttft95_ms,latency50_ms,latency95_ms,admitted,replacements,mean_rows,max_rows,diff_cohort"
+    );
+    for load in ["uniform", "mixed", "staggered"] {
+        let mut order = [false, true];
+        let c = 48;
+        let cap = 16;
+        let mut jobs = vec![];
+        for i in 0..c {
+            let len = if load == "uniform" {
+                64
+            } else {
+                [32, 64, 96, 64][
+<|im_end|>

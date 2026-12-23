@@ -1,0 +1,1147 @@
+namespace qwen3_tok
+
+const ASCII_CLS: [u8; 256] = [
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 4u8, 5u8, 4u8, 4u8, 5u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 6u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+    1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+    1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+]
+
+@inline(always)
+@overflow(wrap)
+fn decode_non_ascii_cat(data: [u8], pos: u64, end: u64) -> (u8, u64) {
+    let b0 = data[pos]
+    if b0 < 224u8 {
+        if pos + 1u64 < end {
+            let cp = ((b0 & 31u8).to_u32() << 6u32) | (data[pos + 1u64] & 63u8).to_u32()
+            return (unicode_cat(cp), 2u64)
+        }
+        return (0u8, 1u64)
+    } else if b0 < 240u8 {
+        if pos + 2u64 < end {
+            let cp = ((b0 & 15u8).to_u32() << 12u32)
+                | ((data[pos + 1u64] & 63u8).to_u32() << 6u32)
+                | (data[pos + 2u64] & 63u8).to_u32()
+            return (unicode_cat(cp), 3u64)
+        }
+        return (0u8, 1u64)
+    } else {
+        if pos + 3u64 < end {
+            let cp = ((b0 & 7u8).to_u32() << 18u32)
+                | ((data[pos + 1u64] & 63u8).to_u32() << 12u32)
+                | ((data[pos + 2u64] & 63u8).to_u32() << 6u32)
+                | (data[pos + 3u64] & 63u8).to_u32()
+            return (unicode_cat(cp), 4u64)
+        }
+        return (0u8, 1u64)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn char_cat(data: [u8], pos: u64, end: u64) -> (u8, u64) {
+    let b0 = data[pos]
+    if b0 < 128u8 {
+        let c = ASCII_CLS[b0.to_u64()]
+        if c == 1u8 { return (1u8, 1u64) }
+        if c == 2u8 { return (2u8, 1u64) }
+        if c >= 3u8 && c <= 5u8 { return (3u8, 1u64) }
+        return (0u8, 1u64)
+    }
+    decode_non_ascii_cat(data, pos, end)
+}
+
+@inline(always)
+@overflow(wrap)
+fn scan_uni_letters(seg: [u8], start: u64, n: u64) -> u64 {
+    let p = start
+    while p < n {
+        let b = seg[p]
+        if b < 128u8 {
+            if ASCII_CLS[b.to_u64()] != 1u8 { break }
+            p += 1u64
+        } else {
+            let (cat, clen) = decode_non_ascii_cat(seg, p, n)
+            if cat != 1u8 { break }
+            p += clen
+        }
+    }
+    p
+}
+
+@inline(always)
+@overflow(wrap)
+fn scan_uni_other_nl(seg: [u8], start: u64, n: u64) -> u64 {
+    let p = start
+    while p < n {
+        let b = seg[p]
+        if b < 128u8 {
+            let c = ASCII_CLS[b.to_u64()]
+            if c != 0u8 && c != 6u8 { break }
+            p += 1u64
+        } else {
+            let (cat, clen) = decode_non_ascii_cat(seg, p, n)
+            if cat != 0u8 { break }
+            p += clen
+        }
+    }
+    while p < n && (seg[p] == '\r' || seg[p] == '\n') {
+        p += 1u64
+    }
+    p
+}
+
+@inline(always)
+@overflow(wrap)
+fn scan_uni_ws(seg: [u8], pos: u64, first_end: u64, n: u64, init_nl: u64) -> u64 {
+    let p = first_end
+    let last_nl = init_nl
+    let prev_ws_start = pos
+    while p < n {
+        let b = seg[p]
+        let c = ASCII_CLS[b.to_u64()]
+        if c == 3u8 || c == 4u8 {
+            prev_ws_start = p
+            p += 1u64
+        } else if c == 5u8 {
+            prev_ws_start = p
+            p += 1u64
+            last_nl = p
+        } else if c == 7u8 {
+            let (cat, clen) = decode_non_ascii_cat(seg, p, n)
+            if cat == 3u8 {
+                prev_ws_start = p
+                p += clen
+            } else {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    if last_nl > 0u64 { return last_nl }
+    if p == n { return p }
+    if prev_ws_start > pos { return prev_ws_start }
+    p
+}
+
+@inline(never)
+@overflow(wrap)
+fn next_piece_scalar(seg: [u8], pos: u64, n: u64) -> u64 {
+    if n > seg.len() || pos >= n { return n }
+    let c0 = ASCII_CLS[seg[pos].to_u64()]
+
+    if c0 == 3u8 {
+        if pos + 1u64 < n {
+            let (cat1, len1) = char_cat(seg, pos + 1u64, n)
+            if cat1 == 1u8 { return scan_uni_letters(seg, pos + 1u64 + len1, n) }
+            if cat1 == 0u8 { return scan_uni_other_nl(seg, pos + 1u64 + len1, n) }
+        }
+        return scan_uni_ws(seg, pos, pos + 1u64, n, 0u64)
+    }
+    if c0 == 1u8 { return scan_uni_letters(seg, pos + 1u64, n) }
+    if c0 == 2u8 { return pos + 1u64 }
+    if c0 == 0u8 {
+        if pos + 1u64 < n {
+            let (cat1, len1) = char_cat(seg, pos + 1u64, n)
+            if cat1 == 1u8 { return scan_uni_letters(seg, pos + 1u64 + len1, n) }
+        }
+        return scan_uni_other_nl(seg, pos + 1u64, n)
+    }
+    if c0 == 5u8 { return scan_uni_ws(seg, pos, pos + 1u64, n, pos + 1u64) }
+    if c0 == 6u8 {
+        if pos + 1u64 < n {
+            let l1 = seg[pos + 1u64] | 32u8
+            if l1 == 's' || l1 == 't' || l1 == 'm' || l1 == 'd' { return pos + 2u64 }
+            if pos + 2u64 < n {
+                let l2 = seg[pos + 2u64] | 32u8
+                if (l1 == 'r' && l2 == 'e') || (l1 == 'v' && l2 == 'e') || (l1 == 'l' && l2 == 'l') {
+                    return pos + 3u64
+                }
+            }
+            let (cat1, len1) = char_cat(seg, pos + 1u64, n)
+            if cat1 == 1u8 { return scan_uni_letters(seg, pos + 1u64 + len1, n) }
+        }
+        return scan_uni_other_nl(seg, pos + 1u64, n)
+    }
+    if c0 == 4u8 {
+        if pos + 1u64 < n {
+            let (cat1, len1) = char_cat(seg, pos + 1u64, n)
+            if cat1 == 1u8 { return scan_uni_letters(seg, pos + 1u64 + len1, n) }
+        }
+        return scan_uni_ws(seg, pos, pos + 1u64, n, 0u64)
+    }
+
+    let (cat0, len0) = decode_non_ascii_cat(seg, pos, n)
+    if cat0 == 1u8 { return scan_uni_letters(seg, pos + len0, n) }
+    if cat0 == 2u8 { return pos + len0 }
+    if cat0 == 0u8 {
+        if pos + len0 < n {
+            let (cat1, len1) = char_cat(seg, pos + len0, n)
+            if cat1 == 1u8 { return scan_uni_letters(seg, pos + len0 + len1, n) }
+        }
+        return scan_uni_other_nl(seg, pos + len0, n)
+    }
+    if pos + len0 < n {
+        let (cat1, len1) = char_cat(seg, pos + len0, n)
+        if cat1 == 1u8 { return scan_uni_letters(seg, pos + len0 + len1, n) }
+    }
+    scan_uni_ws(seg, pos, pos + len0, n, 0u64)
+}
+
+/// Fast SIMD NFC quick-check: only inspects 32-byte windows containing >= 0x80.
+@overflow(wrap)
+fn seg_needs_nfc_fast(data: [u8], seg_start: u64, seg_end: u64) -> bool {
+    let i = seg_start
+    let hi_mask = std.simd.u8x32.splat(128u8)
+    let zero32 = std.simd.u8x32.splat(0u8)
+    while i + 32u64 <= seg_end {
+        let v = std.simd.u8x32.load(data, i)
+        let mask = std.simd.boolx32.bitmask((v & hi_mask) != zero32)
+        if mask != 0u32 {
+            let j = i + std.u32.trailing_zeros(mask).to_u64()
+            let win_end = i + 32u64
+            while j < win_end {
+                let b0 = data[j]
+                if b0 < 192u8 {
+                    j += 1u64
+                } else if b0 < 224u8 {
+                    if j + 1u64 < seg_end {
+                        let cp = ((b0 & 31u8).to_u32() << 6u32) | (data[j + 1u64] & 63u8).to_u32()
+                        if nfc_qc_is_bad(cp) { return true }
+                        j += 2u64
+                    } else { j += 1u64 }
+                } else if b0 < 240u8 {
+                    if j + 2u64 < seg_end {
+                        let cp = ((b0 & 15u8).to_u32() << 12u32)
+                            | ((data[j + 1u64] & 63u8).to_u32() << 6u32)
+                            | (data[j + 2u64] & 63u8).to_u32()
+                        if nfc_qc_is_bad(cp) { return true }
+                        j += 3u64
+                    } else { j += 1u64 }
+                } else {
+                    if j + 3u64 < seg_end {
+                        let cp = ((b0 & 7u8).to_u32() << 18u32)
+                            | ((data[j + 1u64] & 63u8).to_u32() << 12u32)
+                            | ((data[j + 2u64] & 63u8).to_u32() << 6u32)
+                            | (data[j + 3u64] & 63u8).to_u32()
+                        if nfc_qc_is_bad(cp) { return true }
+                        j += 4u64
+                    } else { j += 1u64 }
+                }
+            }
+        }
+        i += 32u64
+    }
+    while i < seg_end {
+        let b0 = data[i]
+        if b0 < 192u8 {
+            i += 1u64
+        } else if b0 < 224u8 && i + 1u64 < seg_end {
+            let cp = ((b0 & 31u8).to_u32() << 6u32) | (data[i + 1u64] & 63u8).to_u32()
+            if nfc_qc_is_bad(cp) { return true }
+            i += 2u64
+        } else if b0 < 240u8 && i + 2u64 < seg_end {
+            let cp = ((b0 & 15u8).to_u32() << 12u32)
+                | ((data[i + 1u64] & 63u8).to_u32() << 6u32)
+                | (data[i + 2u64] & 63u8).to_u32()
+            if nfc_qc_is_bad(cp) { return true }
+            i += 3u64
+        } else if i + 3u64 < seg_end {
+            let cp = ((b0 & 7u8).to_u32() << 18u32)
+                | ((data[i + 1u64] & 63u8).to_u32() << 12u32)
+                | ((data[i + 2u64] & 63u8).to_u32() << 6u32)
+                | (data[i + 3u64] & 63u8).to_u32()
+            if nfc_qc_is_bad(cp) { return true }
+            i += 4u64
+        } else {
+            i += 1u64
+        }
+    }
+    false
+}
+
+/// Branchless 6-instruction AVX2 start-bitmap computation for 32 pure-ASCII bytes!
+/// Returns a bitmask of COMPLETE token boundaries inside `1..31` (bit 0 cleared),
+/// OR returns `0u32` if this 32-byte chunk needs the scalar fallback (non-ASCII, `'`, `\t`, or `SP+NL`).
+@inline(always)
+@overflow(wrap)
+fn simd_start_bitmap_32(v: simd<u8, 32>) -> u32 {
+    let v_hi = std.simd.u8x32.splat(128u8)
+    let v_zero = std.simd.u8x32.splat(0u8)
+    let v_32 = std.simd.u8x32.splat(32u8)
+    let v_lf = std.simd.u8x32.splat('\n')
+    let v_cr = std.simd.u8x32.splat('\r')
+    let v_tab = std.simd.u8x32.splat('\t')
+    let v_vt = std.simd.u8x32.splat(11u8)
+    let v_ff = std.simd.u8x32.splat(12u8)
+    let v_apos = std.simd.u8x32.splat('\'')
+
+    let bad = ((v & v_hi) != v_zero) | (v == v_apos) | (v == v_tab) | (v == v_vt) | (v == v_ff)
+    if std.simd.boolx32.bitmask(bad) != 0u32 {
+        return 0u32
+    }
+
+    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v | v_32, 'a', 'z'))
+    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v, '0', '9'))
+    let m_sp = std.simd.boolx32.bitmask(v == v_32)
+    let m_nl = std.simd.boolx32.bitmask((v == v_lf) | (v == v_cr))
+
+    // Guard against rare `\n + spaces + \n` where an earlier NL is bridged across spaces to a later NL
+    if (m_nl & (m_sp << 1u32)) != 0u32 {
+        return 0u32
+    }
+
+    let m_oth = ~(m_let | m_dig | m_sp | m_nl)
+
+    // 6-instruction branchless Qwen3 continuation mask!
+    let single_o = m_oth & ~((m_oth | m_sp) << 1u32)
+    let cont_l = m_let & ((m_let | m_sp | single_o) << 1u32)
+    let cont_o = m_oth & ((m_oth | m_sp) << 1u32)
+    let cont_nl = m_nl & ((m_oth | m_nl | m_sp) << 1u32)
+    let cont_sp = m_sp & (m_sp << 1u32) & ((m_sp | m_nl) >> 1u32)
+
+    let starts = (~(cont_l | cont_o | cont_nl | cont_sp)) & 4294967294u32 // clear bit 0
+
+    // If byte 31 is ' ', mask off any trailing space run touching byte 31 (since byte 32 could be \n or \S)
+    if (m_sp & 2147483648u32) != 0u32 {
+        let non_sp = ~m_sp
+        if non_sp == 0u32 {
+            return 0u32
+        }
+        let sp_run_start = 32u32 - std.u32.leading_zeros(non_sp)
+        // Keep bits <= sp_run_start (so we emit up to sp_run_start, leaving the trailing SP run for next window)
+        if sp_run_start < 31u32 {
+            let keep_mask = (1u32 << (sp_run_start + 1u32)) - 1u32
+            return starts & keep_mask
+        }
+        return starts
+    }
+
+    starts
+}
+
+/// Branchless 6-instruction AVX2 start-bitmap computation for 64 pure-ASCII bytes!
+/// Truncates cleanly up to any bad byte (`'`, `\t`, `\v`, `\f`, `>= 0x80`) so clean ASCII
+/// prefixes are STILL tokenized in SIMD without scalar fallback!
+@inline(always)
+@overflow(wrap)
+fn simd_start_bitmap_64(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+    let v_hi = std.simd.u8x32.splat(128u8)
+    let v_zero = std.simd.u8x32.splat(0u8)
+    let v_32 = std.simd.u8x32.splat(32u8)
+    let v_lf = std.simd.u8x32.splat('\n')
+    let v_cr = std.simd.u8x32.splat('\r')
+    let v_tab = std.simd.u8x32.splat('\t')
+    let v_vt = std.simd.u8x32.splat(11u8)
+    let v_ff = std.simd.u8x32.splat(12u8)
+    let v_apos = std.simd.u8x32.splat('\'')
+
+    let bad0 = ((v0 & v_hi) != v_zero) | (v0 == v_apos) | (v0 == v_tab) | (v0 == v_vt) | (v0 == v_ff)
+    let bad1 = ((v1 & v_hi) != v_zero) | (v1 == v_apos) | (v1 == v_tab) | (v1 == v_vt) | (v1 == v_ff)
+    let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
+        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+    if (m_bad & 1u64) != 0u64 {
+        return 0u64
+    }
+
+    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0 | v_32, 'a', 'z')).to_u64()
+        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1 | v_32, 'a', 'z')).to_u64() << 32u64)
+    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
+        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
+        | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
+    let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr)).to_u64()
+        | (std.simd.boolx32.bitmask((v1 == v_lf) | (v1 == v_cr)).to_u64() << 32u64)
+
+    // Guard against rare `\n + spaces + \n` bridge
+    if (m_nl & (m_sp << 1u64)) != 0u64 {
+        return 0u64
+    }
+
+    let m_oth = ~(m_let | m_dig | m_sp | m_nl)
+    let single_o = m_oth & ~((m_oth | m_sp) << 1u64)
+    let cont_l = m_let & ((m_let | m_sp | single_o) << 1u64)
+    let cont_o = m_oth & ((m_oth | m_sp) << 1u64)
+    let cont_nl = m_nl & ((m_oth | m_nl | m_sp) << 1u64)
+    let cont_sp = m_sp & (m_sp << 1u64) & ((m_sp | m_nl) >> 1u64)
+
+    let starts = (~(cont_l | cont_o | cont_nl | cont_sp)) & 18446744073709551614u64
+
+    if m_bad != 0u64 {
+        let b_idx = std.u64.trailing_zeros(m_bad)
+        if b_idx <= 1u64 {
+            return 0u64
+        }
+        starts &= (1u64 << b_idx) - 1u64
+        let last_bit = 1u64 << (b_idx - 1u64)
+        if (m_sp & last_bit) != 0u64 {
+            let sh = 64u64 - b_idx
+            let non_sp_shifted = ~(m_sp << sh)
+            if non_sp_shifted == 0u64 {
+                return 0u64
+            }
+            let sp_run_len = std.u64.leading_zeros(non_sp_shifted)
+            if sp_run_len > 1u64 {
+                let sp_run_start = b_idx - sp_run_len
+                starts &= (1u64 << (sp_run_start + 1u64)) - 1u64
+            }
+        }
+        return starts
+    }
+
+    if (m_sp & 9223372036854775808u64) != 0u64 {
+        let non_sp = ~m_sp
+        if non_sp == 0u64 {
+            return 0u64
+        }
+        let sp_run_start = 64u64 - std.u64.leading_zeros(non_sp)
+        if sp_run_start < 63u64 {
+            let keep_mask = (1u64 << (sp_run_start + 1u64)) - 1u64
+            return starts & keep_mask
+        }
+    }
+    starts
+}
+
+/// Pure LEAF zero-spill 2-wide pipelined AVX2 + cache runner!
+/// - `win = data[pos..pos + 80]` gives constant length 80 -> ZERO data bounds checks AND ZERO `pos + k` adds!
+/// - Dedicated nested 2-wide `scache` loop touches ONLY 6 registers -> ZERO stack reloads, straight-line fallthrough!
+/// - ZERO `lc/lb/lt` args -> 6 registers freed!
+@inline(never)
+@overflow(wrap)
+fn encode_fast_run(
+    data: [u8],
+    start_pos: u64,
+    seg_end: u64,
+    sc: [u64],
+    mc: [u64],
+    mut dst: [u32],
+) -> (u64, u64, u64) {
+    if seg_end > data.len() || seg_end < 80u64 || sc.len() < SCACHE_TOTAL || mc.len() < MCACHE_ALLOC || dst.len() < 1024u64 {
+        return (start_pos, 0u64, 0u64)
+    }
+    let limit = seg_end - 80u64
+    let pos = start_pos
+    let n_out: u64 = 0u64
+    while pos <= limit && n_out < 952u64 {
+        let win = data[pos..pos + 80u64]
+        let v0 = std.simd.u8x32.load(win, 0u64)
+        let v1 = std.simd.u8x32.load(win, 32u64)
+        let ends = simd_start_bitmap_64(v0, v1)
+        if ends == 0u64 {
+            return (pos, n_out, 18446744073709551615u64)
+        }
+        let k: u64 = 0u64
+        while ends != 0u64 && n_out < 1016u64 {
+            // Ultra-tight nested 2-wide scache loop:
+            // ONLY live values: win, sc, dst, k, ends, n_out -> ZERO spills, ZERO bounds checks, 2x MLP!
+            while (ends & (ends - 1u64)) != 0u64 && n_out < 1016u64 {
+                let k1 = std.u64.trailing_zeros(ends)
+                let e1 = ends & (ends - 1u64)
+                let k2 = std.u64.trailing_zeros(e1)
+                let len0 = k1 - k
+                let len1 = k2 - k1
+                if (len0 | len1) > 7u64 { break }
+                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
+                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> 50u64) & SCACHE_MASK) << 1u64
+                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
+                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> 50u64) & SCACHE_MASK) << 1u64
+                let sk0 = sc[sl0]
+                let tv0 = sc[sl0 + 1u64]
+                let sk1 = sc[sl1]
+                let tv1 = sc[sl1 + 1u64]
+                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
+                dst[n_out] = tv0.to_u32()
+                dst[n_out + 1u64] = tv1.to_u32()
+                n_out += 2u64
+                k = k2
+                ends = e1 & (e1 - 1u64)
+            }
+            if ends == 0u64 || n_out >= 1016u64 { break }
+            let next_k = std.u64.trailing_zeros(ends)
+            let len = next_k - k
+            if len <= 7u64 {
+                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
+                let ckey = (len << 56u64) | packed
+                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> 50u64) & SCACHE_MASK
+                let slot = idx << 1u64
+                let val: u64 = 0u64
+                if sc[slot] == ckey {
+                    val = sc[slot + 1u64]
+                } else if sc[slot + 2u64] == ckey {
+                    val = sc[slot + 3u64]
+                } else {
+                    let didx = (idx + 2u64) & SCACHE_MASK
+                    let found = false
+                    loop {
+                        let dslot = didx << 1u64
+                        let dk = sc[dslot]
+                        if dk == ckey {
+                            val = sc[dslot + 1u64]
+                            found = true
+                            break
+                        }
+                        if dk == 0u64 { break }
+                        didx = (didx + 1u64) & SCACHE_MASK
+                    }
+                    if !found {
+                        return (pos + k, n_out, pos + next_k)
+                    }
+                }
+                if val < 262144u64 {
+                    dst[n_out] = val.to_u32()
+                    n_out += 1u64
+                } else {
+                    let cnt = val >> 54u64
+                    dst[n_out] = (val & 262143u64).to_u32()
+                    dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
+                    if cnt >= 3u64 {
+                        dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
+                        n_out += 3u64
+                    } else {
+                        n_out += 2u64
+                    }
+                }
+            } else if len <= 15u64 {
+                let lo = std.bytes.load_u64_le(win, k)
+                let tail_len = len - 8u64
+                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
+                let hi = (len << 56u64) | hi_raw
+                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 52u64) & MCACHE_MASK
+                let slot = idx << 2u64
+                let mv0: u64 = 0u64
+                let mv1: u64 = 0u64
+                if mc[slot + 1u64] == hi && mc[slot] == lo {
+                    mv0 = mc[slot + 2u64]
+                    mv1 = mc[slot + 3u64]
+                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
+                    mv0 = mc[slot + 6u64]
+                    mv1 = mc[slot + 7u64]
+                } else {
+                    let didx = (idx + 2u64) & MCACHE_MASK
+                    let found = false
+                    loop {
+                        let dslot = didx << 2u64
+                        let dhi = mc[dslot + 1u64]
+                        if dhi == hi && mc[dslot] == lo {
+                            mv0 = mc[dslot + 2u64]
+                            mv1 = mc[dslot + 3u64]
+                            found = true
+                            break
+                        }
+                        if dhi == 0u64 { break }
+                        didx = (didx + 1u64) & MCACHE_MASK
+                    }
+                    if !found {
+                        return (pos + k, n_out, pos + next_k)
+                    }
+                }
+                if mv0 < 262144u64 {
+                    dst[n_out] = mv0.to_u32()
+                    n_out += 1u64
+                } else {
+                    let cnt = mv0 >> 54u64
+                    dst[n_out] = (mv0 & 262143u64).to_u32()
+                    dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
+                    if cnt >= 3u64 {
+                        dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
+                        if cnt >= 4u64 {
+                            dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
+                            if cnt >= 5u64 {
+                                dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
+                                if cnt >= 6u64 {
+                                    dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
+                                }
+                            }
+                        }
+                    }
+                    n_out += cnt
+                }
+            } else {
+                // Fast inline pure-space indentation runs (87% of all len>=16 pieces in code/prose -> ZERO exit!)
+                if win[k] == 32u8 && win[k + 1u64] == 32u8 && len < 64u64 {
+                    let sval = sc[SCACHE_ALLOC + len]
+                    if sval != 0u64 {
+                        if sval < 262144u64 {
+                            dst[n_out] = sval.to_u32()
+                            n_out += 1u64
+                        } else {
+                            let cnt = sval >> 54u64
+                            dst[n_out] = (sval & 262143u64).to_u32()
+                            dst[n_out + 1u64] = ((sval >> 18u64) & 262143u64).to_u32()
+                            if cnt >= 3u64 {
+                                dst[n_out + 2u64] = ((sval >> 36u64) & 262143u64).to_u32()
+                                n_out += 3u64
+                            } else {
+                                n_out += 2u64
+                            }
+                        }
+                        k = next_k
+                        ends = ends & (ends - 1u64)
+                        continue
+                    }
+                }
+                return (pos + k, n_out, pos + next_k)
+            }
+            k = next_k
+            ends = ends & (ends - 1u64)
+        }
+        pos += k
+    }
+    (pos, n_out, 0u64)
+}
+
+/// Checks if a non-ASCII scalar piece contains any NFC-bad codepoint (only called on non-ASCII pieces!).
+@inline(always)
+@overflow(wrap)
+fn piece_needs_nfc(data: [u8], start: u64, end: u64) -> bool {
+    let i = start
+    while i < end {
+        let b0 = data[i]
+        if b0 < 128u8 {
+            i += 1u64
+        } else if b0 < 192u8 {
+            i += 1u64
+        } else if b0 < 224u8 && i + 1u64 < end {
+            let cp = ((b0 & 31u8).to_u32() << 6u32) | (data[i + 1u64] & 63u8).to_u32()
+            if nfc_qc_is_bad(cp) { return true }
+            i += 2u64
+        } else if b0 < 240u8 && i + 2u64 < end {
+            let cp = ((b0 & 15u8).to_u32() << 12u32)
+                | ((data[i + 1u64] & 63u8).to_u32() << 6u32)
+                | (data[i + 2u64] & 63u8).to_u32()
+            if nfc_qc_is_bad(cp) { return true }
+            i += 3u64
+        } else if i + 3u64 < end {
+            let cp = ((b0 & 7u8).to_u32() << 18u32)
+                | ((data[i + 1u64] & 63u8).to_u32() << 12u32)
+                | ((data[i + 2u64] & 63u8).to_u32() << 6u32)
+                | (data[i + 3u64] & 63u8).to_u32()
+            if nfc_qc_is_bad(cp) { return true }
+            i += 4u64
+        } else {
+            i += 1u64
+        }
+    }
+    false
+}
+
+/// Zero-exit 64-byte AVX2 pre-tokenizer + 2-wide pipelined cache runner!
+@inline(never)
+@overflow(wrap)
+fn encode_seg_simd_sess(
+    tok: Tokenizer,
+    data: [u8],
+    seg_start: u64,
+    seg_end: u64,
+    check_nfc: bool,
+    mut sess: Session,
+    mut out: Vec<u32>,
+) -> bool {
+    if seg_end > data.len() || sess.scache.len() < SCACHE_TOTAL || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
+        return false
+    }
+    let dst_buf = std.mem.take(mut sess.chunk_out)
+    if dst_buf.len() < 1024u64 {
+        sess.chunk_out = move dst_buf
+        return false
+    }
+    let pos = seg_start
+    while pos + 80u64 <= seg_end {
+        if data[pos] >= 128u8 {
+            while pos < seg_end && data[pos] >= 128u8 {
+                let end = next_piece_scalar(data, pos, seg_end)
+                if check_nfc && piece_needs_nfc(data, pos, end) {
+                    sess.chunk_out = move dst_buf
+                    return true
+                }
+                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
+                pos = end
+            }
+            continue
+        }
+        let sc = sess.scache.view_of()
+        let mc = sess.mcache.view_of()
+        let dst = dst_buf.view_of_mut()
+        let (new_pos, n_out, miss_end) = encode_fast_run(data, pos, seg_end, sc, mc, mut dst)
+        if n_out > 0u64 {
+            let used = out.len()
+            out.items.reserve(n_out)
+            out.items.copy_from_slice(used, dst, 0u64, n_out)
+        }
+        pos = new_pos
+        if miss_end == 18446744073709551615u64 {
+            let end = next_piece_scalar(data, pos, seg_end)
+            if check_nfc && piece_needs_nfc(data, pos, end) {
+                sess.chunk_out = move dst_buf
+                return true
+            }
+            encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
+            pos = end
+        } else if miss_end != 0u64 {
+            if miss_end - pos > 15u64 {
+                encode_long_piece(tok, data, pos, miss_end, mut sess, mut out)
+            } else {
+                encode_piece_sess_ool(tok, data, pos, miss_end, mut sess, mut out)
+            }
+            pos = miss_end
+        }
+    }
+    sess.chunk_out = move dst_buf
+    while pos + 40u64 <= seg_end {
+        let v = std.simd.u8x32.load(data, pos)
+        let ends = simd_start_bitmap_32(v)
+        if ends != 0u32 {
+            let k: u64 = 0u64
+            while ends != 0u32 {
+                let next_k = std.u32.trailing_zeros(ends).to_u64()
+                encode_piece_sess_ool(tok, data, pos + k, pos + next_k, mut sess, mut out)
+                k = next_k
+                ends = ends & (ends - 1u32)
+            }
+            pos += k
+        } else {
+            let end = next_piece_scalar(data, pos, seg_end)
+            if check_nfc && piece_needs_nfc(data, pos, end) {
+                return true
+            }
+            encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
+            pos = end
+        }
+    }
+    while pos < seg_end {
+        let end = next_piece_scalar(data, pos, seg_end)
+        if check_nfc && piece_needs_nfc(data, pos, end) {
+            return true
+        }
+        encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
+        pos = end
+    }
+    false
+}
+
+/// Branchless AVX2 start-bitmap Qwen3 pre-tokenizer + cold stateless BPE encoder!
+@inline(never)
+@overflow(wrap)
+fn encode_seg_simd_cold(
+    tok: Tokenizer,
+    data: [u8],
+    seg_start: u64,
+    seg_end: u64,
+    mut s_ids: [u32],
+    mut s_ranks: [u32],
+    mut out: Vec<u32>,
+) {
+    if seg_end > data.len() { return }
+    let pos = seg_start
+    while pos + 32u64 <= seg_end {
+        let v = std.simd.u8x32.load(data, pos)
+        let ends = simd_start_bitmap_32(v)
+        if ends != 0u32 {
+            let k: u64 = 0u64
+            while ends != 0u32 {
+                let next_k = std.u32.trailing_zeros(ends).to_u64()
+                encode_piece_cold(tok, data, pos + k, pos + next_k, mut s_ids, mut s_ranks, mut out)
+                k = next_k
+                ends = ends & (ends - 1u32)
+            }
+            pos += k
+        } else {
+            let end = next_piece_scalar(data, pos, seg_end)
+            encode_piece_cold(tok, data, pos, end, mut s_ids, mut s_ranks, mut out)
+            pos = end
+        }
+    }
+    while pos < seg_end {
+        let end = next_piece_scalar(data, pos, seg_end)
+        encode_piece_cold(tok, data, pos, end, mut s_ids, mut s_ranks, mut out)
+        pos = end
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn match_added_bucket(bucket: [AddedToken], data: [u8], pos: u64, n: u64) -> (u32, u64) {
+    let rem = n - pos
+    let m = bucket.len()
+    for i in 0u64..m {
+        let pat = bucket[i].bytes.view_of()
+        let plen = pat.len()
+        if plen <= rem && std.bytes.eq(data[pos..pos + plen], pat) {
+            return (bucket[i].id, plen)
+        }
+    }
+    (NO_TOKEN, 0u64)
+}
+
+@inline(always)
+@overflow(wrap)
+fn find_lt_simd(data: [u8], from: u64, n: u64) -> u64 {
+    let i = from
+    let lt32 = std.simd.u8x32.splat('<')
+    while i + 64u64 <= n {
+        let v0 = std.simd.u8x32.load(data, i)
+        let v1 = std.simd.u8x32.load(data, i + 32u64)
+        let m = std.simd.boolx32.bitmask(v0 == lt32).to_u64()
+            | (std.simd.boolx32.bitmask(v1 == lt32).to_u64() << 32u64)
+        while m != 0u64 {
+            let idx = i + std.u64.trailing_zeros(m)
+            if idx + 1u64 < n {
+                let b1 = data[idx + 1u64]
+                if b1 == '|' || b1 == 't' || b1 == '/' {
+                    return idx
+                }
+            }
+            m = m & (m - 1u64)
+        }
+        i += 64u64
+    }
+    while i + 32u64 <= n {
+        let v = std.simd.u8x32.load(data, i)
+        let m = std.simd.boolx32.bitmask(v == lt32)
+        while m != 0u32 {
+            let idx = i + std.u32.trailing_zeros(m).to_u64()
+            if idx + 1u64 < n {
+                let b1 = data[idx + 1u64]
+                if b1 == '|' || b1 == 't' || b1 == '/' {
+                    return idx
+                }
+            }
+            m = m & (m - 1u32)
+        }
+        i += 32u64
+    }
+    while i < n {
+        if data[i] == '<' && i + 1u64 < n {
+            let b1 = data[i + 1u64]
+            if b1 == '|' || b1 == 't' || b1 == '/' {
+                return i
+            }
+        }
+        i += 1u64
+    }
+    n
+}
+
+@inline(always)
+@overflow(wrap)
+fn dispatch_seg_sess(
+    tok: Tokenizer,
+    data: [u8],
+    seg_start: u64,
+    seg_end: u64,
+    mut sess: Session,
+    mut out: Vec<u32>,
+) {
+    if seg_start >= seg_end { return }
+    let saved = out.len()
+    if encode_seg_simd_sess(tok, data, seg_start, seg_end, true, mut sess, mut out) {
+        out.truncate(saved)
+        let norm = nfc_normalize(data[seg_start..seg_end])
+        let _ = encode_seg_simd_sess(tok, norm, 0u64, norm.len(), false, mut sess, mut out)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn dispatch_seg_cold(
+    tok: Tokenizer,
+    data: [u8],
+    seg_start: u64,
+    seg_end: u64,
+    mut s_ids: [u32],
+    mut s_ranks: [u32],
+    mut out: Vec<u32>,
+) {
+    if seg_start >= seg_end { return }
+    if seg_needs_nfc_fast(data, seg_start, seg_end) {
+        let norm = nfc_normalize(data[seg_start..seg_end])
+        encode_seg_simd_cold(tok, norm, 0u64, norm.len(), mut s_ids, mut s_ranks, mut out)
+    } else {
+        encode_seg_simd_cold(tok, data, seg_start, seg_end, mut s_ids, mut s_ranks, mut out)
+    }
+}
+
+@overflow(wrap)
+pub fn Tokenizer.encode_with_session_into(
+    tok: Tokenizer,
+    data: [u8],
+    mut sess: Session,
+    mut out: Vec<u32>,
+) {
+    let n = data.len()
+    if n == 0u64 { return }
+    let seg_start: u64 = 0u64
+    let scan: u64 = 0u64
+    while scan < n {
+        let lt = find_lt_simd(data, scan, n)
+        if lt >= n { break }
+        if lt + 1u64 < n {
+            let b1 = data[lt + 1u64]
+            let matched_id = NO_TOKEN
+            let matched_len: u64 = 0u64
+            if b1 == '|' {
+                let (id, len) = match_added_bucket(tok.added_pipe, data, lt, n)
+                matched_id = id
+                matched_len = len
+            } else if b1 == 't' {
+                let (id, len) = match_added_bucket(tok.added_t, data, lt, n)
+                matched_id = id
+                matched_len = len
+            } else if b1 == '/' {
+                let (id, len) = match_added_bucket(tok.added_slash, data, lt, n)
+                matched_id = id
+                matched_len = len
+            }
+            if matched_id != NO_TOKEN {
+                if seg_start < lt {
+                    dispatch_seg_sess(tok, data, seg_start, lt, mut sess, mut out)
+                }
+                out.push(matched_id)
+                seg_start = lt + matched_len
+                scan = seg_start
+                continue
+            }
+        }
+        scan = lt + 1u64
+    }
+    if seg_start < n {
+        dispatch_seg_sess(tok, data, seg_start, n, mut sess, mut out)
+    }
+}
+
+@overflow(wrap)
+pub fn Tokenizer.encode_with_session(tok: Tokenizer, data: [u8], mut sess: Session) -> Vec<u32> {
+    let n = data.len()
+    let cap = (n >> 2u64) + (n >> 5u64) + 64u64
+    let out: Vec<u32> = Vec.with_capacity(cap)
+    tok.encode_with_session_into(data, mut sess, mut out)
+    out
+}
+
+@overflow(wrap)
+pub fn Tokenizer.encode_cold_into(
+    tok: Tokenizer,
+    data: [u8],
+    mut out: Vec<u32>,
+) {
+    let n = data.len()
+    if n == 0u64 { return }
+    provide { std.mem.Arena } {
+        let s_ids = std.slice.new(64u64, 0u32)
+        let s_ranks = std.slice.new(64u64, NO_TOKEN)
+        let seg_start: u64 = 0u64
+        let scan: u64 = 0u64
+        while scan < n {
+            let lt = find_lt_simd(data, scan, n)
+            if lt >= n { break }
+            if lt + 1u64 < n {
+                let b1 = data[lt + 1u64]
+                let matched_id = NO_TOKEN
+                let matched_len: u64 = 0u64
+                if b1 == '|' {
+                    let (id, len) = match_added_bucket(tok.added_pipe, data, lt, n)
+                    matched_id = id
+                    matched_len = len
+                } else if b1 == 't' {
+                    let (id, len) = match_added_bucket(tok.added_t, data, lt, n)
+                    matched_id = id
+                    matched_len = len
+                } else if b1 == '/' {
+                    let (id, len) = match_added_bucket(tok.added_slash, data, lt, n)
+                    matched_id = id
+                    matched_len = len
+                }
+                if matched_id != NO_TOKEN {
+                    if seg_start < lt {
+                        dispatch_seg_cold(tok, data, seg_start, lt, mut s_ids, mut s_ranks, mut out)
+                    }
+                    out.push(matched_id)
+                    seg_start = lt + matched_len
+                    scan = seg_start
+                    continue
+                }
+            }
+            scan = lt + 1u64
+        }
+        if seg_start < n {
+            dispatch_seg_cold(tok, data, seg_start, n, mut s_ids, mut s_ranks, mut out)
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn Tokenizer.encode(tok: Tokenizer, data: [u8]) -> Vec<u32> {
+    let n = data.len()
+    let cap = (n >> 2u64) + (n >> 3u64) + 64u64
+    let out: Vec<u32> = Vec.with_capacity(cap)
+    tok.encode_cold_into(data, mut out)
+    out
+}
+
+
+
+fn spin_recv_msg(rx: std.sync.Channel<WorkerMsg>) -> Option<WorkerMsg> {
+    let spin: u64 = 0u64
+    while spin < 131072u64 {
+        match rx.try_recv() {
+            .Ok(m) => return .Some(move m),
+            .Err(.Empty) => { spin += 1u64 },
+            .Err(.Closed) => return .None,
+        }
+    }
+    try {
+        let m = rx.recv()?
+        .Some(move m)
+    } catch {
+        std.sync.ChannelClosed {} => .None
+    }
+}
+
+fn spin_recv_res(ch_out: std.sync.Channel<Vec<DocRes>>) -> Vec<DocRes> {
+    let spin: u64 = 0u64
+    while spin < 131072u64 {
+        let r = ch_out.try_recv()
+        if r.is_ok() {
+            return std.Result.unwrap_or(move r, [])
+        }
+        match r {
+            .Err(.Closed) => return [],
+            _ => { spin += 1u64 },
+        }
+    }
+    try {
+        ch_out.recv()?
+    } catch {
+        std.sync.ChannelClosed {} => []
+    }
+}
+
+/// Persistent work-stealing spin-then-park worker loop!
+/// Keeps its own L2-warm `Session` across all batches and spins briefly on `try_recv()`
+/// for sub-microsecond burst wakeup before cleanly parking on `recv()`.
+pub fn persistent_worker_loop(
+    tok: Tokenizer,
+    rx: std.sync.Channel<WorkerMsg>,
+    tx: std.sync.Sink<Vec<DocRes>>,
+) {
+    let sess = Session.new()
+    loop {
+        let msg = match spin_recv_msg(rx) {
+            .Some(m) => move m,
+            .None => return,
+        }
+        let WorkerMsg { docs, next_doc, n_docs, chunk } = move msg
+        let results: Vec<DocRes> = Vec.with_capacity(16u64)
+        std.sync.Shared.with(docs) { dv =>
+            let slice = dv.view_of()
+            loop {
+                let start = std.sync.Shared.with(next_doc) { a => a.fetch_add(chunk, .Relaxed) }
+                if start >= n_docs { break }
+                let end = if start + chunk < n_docs { start + chunk } else { n_docs }
+                let i = start
+                while i < end {
+                    let ids = tok.encode_with_session(slice[i], mut sess)
+                    results.push(DocRes { idx: i, ids: move ids })
+                    i += 1u64
+                }
+            }
+        }
+        std.sync.Shared.release(move docs)
+        std.sync.Shared.release_atomic(move next_doc)
+        let _ = tx.send(move results)
+    }
+}
+
+/// Dispatch one batch across persistent spin-then-park workers + caller (dynamic work-stealing)!
+pub fn dispatch_batch_persistent(
+    tok: Tokenizer,
+    docs: std.sync.Shared<Vec<Vec<u8>>>,
+    n_docs: u64,
+    next_doc: std.sync.Shared<std.sync.Atomic<u64>>,
+    sinks: [std.sync.Sink<WorkerMsg>],
+    ch_out: std.sync.Channel<Vec<DocRes>>,
+    mut sess0: Session,
+) -> Vec<Vec<u32>> {
+    let n_workers = sinks.len()
+    let chunk: u64 = 1u64
+    std.sync.Shared.with(next_doc) { a => a.store(0u64, .Release) }
+    for w in 0u64..n_workers {
+        let m = WorkerMsg {
+            docs: docs.share(),
+            next_doc: next_doc.share(),
+            n_docs: n_docs,
+            chunk: chunk,
+        }
+        match sinks[w].send(move m) {
+            .Ok(_) => {},
+            .Err(.Full { item }) => drop_worker_msg(move item),
+            .Err(.Closed { item }) => drop_worker_msg(move item),
+        }
+    }
+    let out: Vec<Vec<u32>> = Vec.filled(n_docs, [])
+    std.sync.Shared.with(docs) { dv =>
+        let slice = dv.view_of()
+        loop {
+            let start = std.sync.Shared.with(next_doc) { a => a.fetch_add(chunk, .Relaxed) }
+            if start >= n_docs { break }
+            let end = if start + chunk < n_docs { start + chunk } else { n_docs }
+            let i = start
+            while i < end {
+                out.items.set(i, tok.encode_with_session(slice[i], mut sess0))
+                i += 1u64
+            }
+        }
+    }
+    for _ in 0u64..n_workers {
+        let batch_res = spin_recv_res(ch_out)
+        for r in move batch_res {
+            let DocRes { idx, ids } = move r
+            out.items.set(idx, move ids)
+        }
+    }
+    out
+}
+
+/// Pure branchless AVX2 start-bitmap scan-only benchmark!
+@overflow(wrap)
+pub fn bench_simd_scan_only(data: [u8]) -> u64 {
+    let seg_end = data.len()
+    let cnt: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos + 32u64 <= seg_end {
+        let v = std.simd.u8x32.load(data, pos)
+        let ends = simd_start_bitmap_32(v)
+        if ends != 0u32 {
+            let last_k = (31u32 - std.u32.leading_zeros(ends)).to_u64()
+            // Count set bits with popcount-style loop or direct loop
+            let m = ends
+            while m != 0u32 {
+                cnt += 1u64
+                m = m & (m - 1u32)
+            }
+            pos += last_k
+        } else {
+            pos = next_piece_scalar(data, pos, seg_end)
+            cnt += 1u64
+        }
+    }
+    while pos < seg_end {
+        pos = next_piece_scalar(data, pos, seg_end)
+        cnt += 1u64
+    }
+    cnt
+}

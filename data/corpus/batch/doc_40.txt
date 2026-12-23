@@ -1,0 +1,70 @@
+<|im_start|>user
+Doc #40 (tag=alpha_5):
+en()={} < m*n={need_y}",
+                y.len()
+            )));
+        }
+
+        // SAFETY: Buffer lengths and element types were validated above.
+        unsafe {
+            self.linear_raw::<T>(
+                stream,
+                x.cu_deviceptr(),
+                w.cu_deviceptr(),
+                y.cu_deviceptr(),
+                m,
+                n,
+                k,
+                alpha,
+                beta,
+            )
+        }
+    }
+
+    /// Raw-pointer version of row-major `Y[m, n] = alpha * (X[m, k] @ W[n, k]^T) + beta * Y[m, n]`.
+    ///
+    /// Useful for `DeviceSlice`s, scratch arenas, and packed weight slabs.
+    ///
+    /// # Safety
+    /// `x_ptr`, `w_ptr`, and `y_ptr` must be valid device pointers on `self.ctx`
+    /// with at least `m*k`, `n*k`, and `m*n` elements of `T` respectively, and
+    /// `y_ptr` must not alias `x_ptr` or `w_ptr`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn linear_raw<T: CublasDtype>(
+        &mut self,
+        stream: &CudaStream,
+        x_ptr: u64,
+        w_ptr: u64,
+        y_ptr: u64,
+        m: usize,
+        n: usize,
+        k: usize,
+        alpha: f32,
+        beta: f32,
+    ) -> Result<(), CublasError> {
+        if m == 0 || n == 0 {
+            return Ok(());
+        }
+        // Row-major Y[M, N] = X[M, K] @ W[N, K]^T
+        // <=> Col-major Y^T[N, M] = (W^T)^T[N, K] @ X^T[K, M]
+        //     with A = W (col [K, N], lda = K, OP_T),
+        //          B = X (col [K, M], ldb = K, OP_N),
+        //          C = Y (col [N, M], ldc = N).
+        unsafe {
+            self.gemm_ex_raw(
+                stream,
+                CublasOp::T,
+                CublasOp::N,
+                n,
+                m,
+                k,
+                alpha,
+                w_ptr,
+                T::CUDA_DATA_TYPE,
+                k,
+                x_ptr,
+                T::CUDA_DATA_TYPE,
+                k,
+                beta,
+                y_
+<|im_end|>

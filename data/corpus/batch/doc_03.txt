@@ -1,0 +1,31 @@
+<|im_start|>user
+Doc #3 (tag=alpha_3):
+e ridge point doubles weight memory reads. |
+| **Custom Fused-TP GEMM & Row-Tiled TP Reductions** | [`comparison/live/`](benchmarks/rust-tp2-pp2-engine/comparison/live/), [`comparison/overlap/`](benchmarks/rust-tp2-pp2-engine/comparison/overlap/) | Custom GEMM trailed cuBLASLt by **~32%** at C=96; row-tiled cuBLASLt TP reductions regressed **−3% to −27%** from extra weight reads and launch overhead. |
+| **Zero-SM DMA Column-Sliced (`N-Split`) TP4** | [`results_tp4_nsplit.csv`](benchmarks/rust-tp2-pp2-engine/results_tp4_nsplit.csv) | NCCL `N-Split` regressed (−9% to −25%) from SM contention; Copy-Engine DMA scaled monotonically (**+11.4%** decode, **+12.6–14.4%** prefill vs its unsplit DMA baseline), though the 2×-traffic prototype still trailed single-shot NCCL. |
+| **CUTLASS 3.8 Epilogue Peer-Mirroring (TP2 NVLink)** | [`comparison/cutlass/`](benchmarks/rust-tp2-pp2-engine/comparison/cutlass/) | **+0.77%** auto-calibrated at C=256 (no meaningful gain over local CUTLASS; NVLink AllReduce is already tiny). |
+| **Simulated Multi-Node TCP Streaming** | [`comparison/live/`](benchmarks/rust-tp2-pp2-engine/comparison/live/) | **+0.45–0.6%** at 1–10 Gbit/s (exact parity across 27 runs): limited because the receiver still waited for the full activation before starting the next stage. |
+
+## Reference Baselines
+
+External engine baselines (vLLM, SGLang, TurboMind, llama.cpp) on the same 4× RTX A4500 machine are archived in [`benchmarks/qwen3-32b/`](benchmarks/qwen3-32b/).
+
+## Running the Main Crate
+
+```sh
+cargo run
+```
+
+
+// === PLAN.md ===
+# Chug project plan
+
+This document records the project's intent and the reasoning behind its initial
+direction. It is a reference for the author and future LLM conversations, not a
+fixed specification or an instruction to start implementing the whole plan.
+
+## Ownership and working style
+
+The author plans to write the implementation themselves. LLMs can help explain
+concepts, examine designs,
+<|im_end|>

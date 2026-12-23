@@ -1,0 +1,68 @@
+<|im_start|>user
+Doc #57 (tag=alpha_1):
+ agreement;
+mod serving;
+mod small;
+mod workload;
+use workload::Workload;
+
+use chug::distributed::topology::ParallelConfig;
+use chug::engine::pipeline::PipelineEngine;
+use std::{env, path::Path};
+
+fn env_num(key: &str, default: usize) -> Result<usize, String> {
+    env::var(key).map_or(Ok(default), |v| v.parse().map_err(|_| format!("bad {key}")))
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    (v[v.len() / 2] + v[(v.len() - 1) / 2]) * 0.5
+}
+fn token_hash(tokens: &[Vec<u32>]) -> u64 {
+    tokens
+        .iter()
+        .flatten()
+        .fold(14695981039346656037u64, |h, &token| {
+            (h ^ u64::from(token)).wrapping_mul(1099511628211)
+        })
+}
+fn diff(a: &[Vec<u32>], b: &[Vec<u32>]) -> (usize, usize) {
+    assert_eq!(a.len(), b.len());
+    let mut positions = 0;
+    let mut requests = 0;
+    for (x, y) in a.iter().zip(b) {
+        assert_eq!(x.len(), y.len());
+        positions += x.iter().zip(y).filter(|(x, y)| x != y).count();
+        requests += usize::from(x != y);
+    }
+    (positions, requests)
+}
+
+struct Trace {
+    activity: unsafe extern "C" fn(i32),
+    clock: unsafe extern "C" fn() -> u64,
+}
+impl Trace {
+    fn load() -> Result<Self, String> {
+        let p = libloading::os::unix::Library::this();
+        unsafe {
+            Ok(Self {
+                activity: *p.get(b"ring_activity\0").map_err(|e| e.to_string())?,
+                clock: *p.get(b"roof_time\0").map_err(|e| e.to_string())?,
+            })
+        }
+    }
+    fn now(&self) -> u64 {
+        unsafe { (self.clock)() }
+    }
+}
+
+fn set_mode(engine: &mut PipelineEngine, mode: &str, capacity: usize) -> Result<(), String> {
+    // Keep one weight/plan table for every variant, including the original
+    // one-chunk schedule. Limits can shrink but cannot grow allocated storage.
+    let (mode, target) = match mode.split_once('~') {
+        None => (mode, None),
+        Some((left, n)) => (
+            left,
+       
+<|im_end|>

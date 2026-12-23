@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "qwen3-rust-bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokenizers = "1.0.0"
+fastokens = { version = "0.3.7", default-features = false }
+rayon = "1.10"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

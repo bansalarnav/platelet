@@ -1,0 +1,43 @@
+<|im_start|>user
+Doc #9 (tag=alpha_2):
+ents:
+
+- [Baseline setup and methodology](benchmarks/qwen3-32b/README.md).
+- [Expanded measurements](benchmarks/qwen3-32b/extended-results/report.md), including
+  TP4 versus TP2 / PP2 and communication/pipeline experiments.
+- [Additional findings](benchmarks/qwen3-32b/round3/FINDINGS.md),
+  [methodology](benchmarks/qwen3-32b/round3/METHODOLOGY.md), and
+  [reproduction instructions](benchmarks/qwen3-32b/round3/REPRODUCE.md).
+- [Numerical fixtures](benchmarks/qwen3-32b/round3/fixtures/README.md) and the
+  associated comparison script.
+
+Recorded results favor TP4 for the measured decode workloads, while TP2 / PP2
+helps some long-prefill cases. Do not select a layout solely from link topology.
+Retain both options and use the workload to choose a default.
+
+The reports also document thermal effects, differing memory budgets, capacity
+failures, and compatibility limits. Their timings are observations under stated
+conditions, not performance guarantees. Numerical differences in the fixtures
+are calibration evidence, not universal error tolerances.
+
+## Milestones
+
+### 1. Establish the execution foundation
+
+Confirm the current tool environment, allocated storage, model revision, and
+GPU rank mapping. Reuse existing communication measurements where applicable.
+Implement device ownership, streams/events, GPU buffers, and parallel groups.
+Validate collectives and one small custom kernel on the target hardware.
+
+Done when allocations, transfers, and collectives work reliably with explicit
+ordering, error reporting, and cleanup.
+
+### 2. Validate one distributed transformer block
+
+Load the required checkpoint slices and implement normalization, Q/K
+normalization, rotary embeddings, attention, feed-forward execution, and residual
+handling. Exercise TP sharding and a stage-transfer boundary using real tensor
+shapes. Avoid materializing unnecessarily large attention intermediates.
+
+Done when intermediate results agree with reference fi
+<|im_end|>

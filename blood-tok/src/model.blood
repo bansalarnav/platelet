@@ -1,0 +1,541 @@
+namespace qwen3_tok
+
+pub const NO_TOKEN: u32 = 4294967295u32
+pub const WORD_CAP: u64 = 262144u64
+pub const WORD_MASK: u64 = 262143u64
+pub const PAIR_CAP: u64 = 262144u64
+pub const PAIR_MASK: u64 = 262143u64
+pub const PAIR_KEY_MASK: u64 = 68719476735u64 // (1 << 36) - 1
+pub const VOCAB_MAX: u64 = 152000u64
+
+pub struct AddedToken {
+    pub id: u32,
+    pub bytes: Vec<u8>,
+}
+
+pub struct Tokenizer {
+    // 1-byte raw -> token id (256 entries)
+    pub single_byte: Vec<u32>,
+    // 2-byte raw (b0<<8 | b1) -> merged token id or NO_TOKEN (65536 entries)
+    pub two_byte: Vec<u32>,
+    // Interleaved [key, meta] whole-word table for len >= 3 (2 * WORD_CAP u64s)
+    // meta == 0 => empty
+    // meta = (pool_off << 32) | (len << 20) | token_id
+    pub word_slots: Vec<u64>,
+    // Single-u64 pair merge table: (merged_id << 36) | (right << 18) | left, 0 => empty
+    pub pair_table: Vec<u64>,
+    // Flat raw-byte vocab storage (for len > 8 verification AND fast decode)
+    pub vocab_bytes: Vec<u8>,
+    // Packed (off << 16) | len per token id (1 load per token in decode!)
+    pub vocab_spans: Vec<u64>,
+    pub vocab_size: u64,
+    // Added tokens bucketed by 2nd byte: '|', 't', '/'
+    pub added_pipe: Vec<AddedToken>,
+    pub added_t: Vec<AddedToken>,
+    pub added_slash: Vec<AddedToken>,
+    pub added_other: Vec<AddedToken>,
+}
+
+pub struct LoadError {
+    pub msg: str,
+}
+
+@overflow(wrap)
+fn build_bytelevel_inv() -> Vec<u8> {
+    let inv = Vec.filled(324u64, 0u8)
+    let is_direct = Vec.filled(256u64, false)
+    for b in 33u64..127u64 {
+        is_direct.items.set(b, true)
+        inv.items.set(b, b.to_u8())
+    }
+    for b in 161u64..173u64 {
+        is_direct.items.set(b, true)
+        inv.items.set(b, b.to_u8())
+    }
+    for b in 174u64..256u64 {
+        is_direct.items.set(b, true)
+        inv.items.set(b, b.to_u8())
+    }
+    let next_cp: u64 = 256u64
+    for b in 0u64..256u64 {
+        if !is_direct[b] {
+            inv.items.set(next_cp, b.to_u8())
+            next_cp += 1u64
+        }
+    }
+    inv
+}
+
+/// Decode a ByteLevel-encoded UTF-8 byte slice into raw bytes in `out`.
+@overflow(wrap)
+fn decode_bytelevel(inv: [u8], src: [u8], mut out: Vec<u8>) {
+    out.clear()
+    let n = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b0 = src[i]
+        if b0 < 128u8 {
+            out.push(inv[b0.to_u64()])
+            i += 1u64
+        } else if b0 < 224u8 && i + 1u64 < n {
+            let cp = ((b0 & 31u8).to_u64() << 6u64) | (src[i + 1u64] & 63u8).to_u64()
+            out.push(inv[cp])
+            i += 2u64
+        } else {
+            out.push(b0)
+            i += 1u64
+        }
+    }
+}
+
+pub const LEN_MASK: [u64; 9] = [
+    0u64,
+    255u64,
+    65535u64,
+    16777215u64,
+    4294967295u64,
+    1099511627775u64,
+    281474976710655u64,
+    72057594037927935u64,
+    18446744073709551615u64,
+]
+
+@inline(always)
+@overflow(wrap)
+pub fn pack_le_small(data: [u8], start: u64, len: u64) -> u64 {
+    let n = data.len()
+    if start + 8u64 <= n {
+        return std.bytes.load_u64_le(data, start) & LEN_MASK[len]
+    }
+    let acc: u64 = 0u64
+    let j: u64 = 0u64
+    while j < len {
+        acc |= data[start + j].to_u64() << (j << 3u64)
+        j += 1u64
+    }
+    acc
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn hash_word_small(k: u64, len: u64) -> u64 {
+    let h = (k ^ (len << 56u64)).wrapping_mul(5871781006564002453u64)
+    (h >> 46u64) & WORD_MASK
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn hash_word_long(first8: u64, last8: u64, len: u64) -> u64 {
+    let h1 = first8.wrapping_mul(5871781006564002453u64)
+    let h2 = (last8 ^ h1 ^ (len << 48u64)).wrapping_mul(11400714819323198485u64)
+    (h2 >> 46u64) & WORD_MASK
+}
+
+@overflow(wrap)
+fn word_insert(
+    mut word_slots: Vec<u64>,
+    raw: [u8],
+    pool_off: u64,
+    id: u32,
+) {
+    let len = raw.len()
+    if len < 3u64 {
+        return
+    }
+    let key: u64 = 0u64
+    let idx: u64 = 0u64
+    if len <= 8u64 {
+        key = pack_le_small(raw, 0u64, len)
+        idx = hash_word_small(key, len)
+    } else {
+        key = std.bytes.load_u64_le(raw, 0u64)
+        let last8 = std.bytes.load_u64_le(raw, len - 8u64)
+        idx = hash_word_long(key, last8, len)
+    }
+    let meta = (pool_off << 32u64) | (len << 20u64) | id.to_u64()
+    loop {
+        let base = idx << 1u64
+        let cur_meta = word_slots[base + 1u64]
+        if cur_meta == 0u64 {
+            word_slots.items.set(base, key)
+            word_slots.items.set(base + 1u64, meta)
+            return
+        }
+        idx = (idx + 1u64) & WORD_MASK
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn eq_bytes_at(a: [u8], a_off: u64, b: [u8], b_off: u64, rem: u64) -> bool {
+    let i: u64 = 0u64
+    while i + 8u64 <= rem {
+        if std.bytes.load_u64_le(a, a_off + i) != std.bytes.load_u64_le(b, b_off + i) {
+            return false
+        }
+        i += 8u64
+    }
+    while i < rem {
+        if a[a_off + i] != b[b_off + i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@inline
+@overflow(wrap)
+pub fn word_lookup_small(
+    word_slots: [u64],
+    k: u64,
+    len: u64,
+) -> u32 {
+    if word_slots.len() < WORD_CAP * 2u64 {
+        return NO_TOKEN
+    }
+    let idx = hash_word_small(k, len)
+    loop {
+        let base = idx << 1u64
+        let meta = word_slots[base + 1u64]
+        if meta == 0u64 {
+            return NO_TOKEN
+        }
+        if word_slots[base] == k && ((meta >> 20u64) & 4095u64) == len {
+            return (meta & 1048575u64).to_u32()
+        }
+        idx = (idx + 1u64) & WORD_MASK
+    }
+}
+
+@inline
+@overflow(wrap)
+pub fn word_lookup_long(
+    word_slots: [u64],
+    vocab_bytes: [u8],
+    data: [u8],
+    start: u64,
+    len: u64,
+    first8: u64,
+    last8: u64,
+) -> u32 {
+    if word_slots.len() < WORD_CAP * 2u64 {
+        return NO_TOKEN
+    }
+    let idx = hash_word_long(first8, last8, len)
+    loop {
+        let base = idx << 1u64
+        let meta = word_slots[base + 1u64]
+        if meta == 0u64 {
+            return NO_TOKEN
+        }
+        if word_slots[base] == first8 && ((meta >> 20u64) & 4095u64) == len {
+            let off = meta >> 32u64
+            if eq_bytes_at(vocab_bytes, off + 8u64, data, start + 8u64, len - 8u64) {
+                return (meta & 1048575u64).to_u32()
+            }
+        }
+        idx = (idx + 1u64) & WORD_MASK
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn lookup_any_raw(
+    single_byte: [u32],
+    two_byte: [u32],
+    word_slots: [u64],
+    vocab_bytes: [u8],
+    raw: [u8],
+) -> u32 {
+    let len = raw.len()
+    if len == 1u64 {
+        return single_byte[raw[0u64].to_u64()]
+    }
+    if len == 2u64 {
+        let key2 = (raw[0u64].to_u64() << 8u64) | raw[1u64].to_u64()
+        return two_byte[key2]
+    }
+    if len <= 8u64 {
+        let k = pack_le_small(raw, 0u64, len)
+        return word_lookup_small(word_slots, k, len)
+    }
+    let f8 = std.bytes.load_u64_le(raw, 0u64)
+    let l8 = std.bytes.load_u64_le(raw, len - 8u64)
+    word_lookup_long(word_slots, vocab_bytes, raw, 0u64, len, f8, l8)
+}
+
+@inline(always)
+@overflow(wrap)
+fn pair_insert(mut pair_table: Vec<u64>, left: u32, right: u32, merged: u32) {
+    let key = left.to_u64() | (right.to_u64() << 18u64)
+    let val = key | (merged.to_u64() << 36u64)
+    let idx = (key.wrapping_mul(11400714819323198485u64) >> 46u64) & PAIR_MASK
+    loop {
+        let cur = pair_table[idx]
+        if cur == 0u64 {
+            pair_table.items.set(idx, val)
+            return
+        }
+        if (cur & PAIR_KEY_MASK) == key {
+            return
+        }
+        idx = (idx + 1u64) & PAIR_MASK
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn pair_lookup(pair_table: [u64], left: u32, right: u32) -> u32 {
+    if pair_table.len() < PAIR_CAP {
+        return NO_TOKEN
+    }
+    let key = left.to_u64() | (right.to_u64() << 18u64)
+    let idx = (key.wrapping_mul(11400714819323198485u64) >> 46u64) & PAIR_MASK
+    loop {
+        let cur = pair_table[idx]
+        if cur == 0u64 {
+            return NO_TOKEN
+        }
+        if (cur & PAIR_KEY_MASK) == key {
+            return (cur >> 36u64).to_u32()
+        }
+        idx = (idx + 1u64) & PAIR_MASK
+    }
+}
+
+fn store_vocab_entry(
+    mut vocab_bytes: Vec<u8>,
+    mut vocab_spans: Vec<u64>,
+    id: u64,
+    raw: [u8],
+) -> u64 {
+    let off = vocab_bytes.len()
+    vocab_bytes.push_bytes(raw)
+    if id < vocab_spans.len() {
+        vocab_spans.items.set(id, (off << 16u64) | raw.len())
+    }
+    off
+}
+
+/// Load Qwen3 `tokenizer.json` directly using streaming `std.json.Pull`.
+pub fn Tokenizer.from_file(path: str) -> Tokenizer needs { std.sys.Fs } fails { LoadError } {
+    let data = std.sys.Fs.read(path) catch { _ => fail LoadError { msg: "failed to read tokenizer.json" } }
+    Tokenizer.from_json_bytes(data)?
+}
+
+@overflow(wrap)
+pub fn Tokenizer.from_json_bytes(data: [u8]) -> Tokenizer fails { LoadError } {
+    let inv = build_bytelevel_inv()
+    let single_byte = Vec.filled(256u64, NO_TOKEN)
+    let two_byte = Vec.filled(65536u64, NO_TOKEN)
+    let word_slots = Vec.filled(WORD_CAP * 2u64, 0u64)
+    let pair_table = Vec.filled(PAIR_CAP, 0u64)
+    let vocab_bytes = Vec.with_capacity_u8(1600000u64)
+    let vocab_spans = Vec.filled(VOCAB_MAX, 0u64)
+    let max_id: u64 = 0u64
+
+    let added_pipe: Vec<AddedToken> = []
+    let added_t: Vec<AddedToken> = []
+    let added_slash: Vec<AddedToken> = []
+    let added_other: Vec<AddedToken> = []
+
+    let p = std.json.Pull.new(data)
+    let key_scratch = std.bytes.Bytes.with_capacity(256u64)
+    let val_scratch = std.bytes.Bytes.with_capacity(256u64)
+    let raw_a = Vec.with_capacity_u8(256u64)
+    let raw_b = Vec.with_capacity_u8(256u64)
+    let raw_ab = Vec.with_capacity_u8(256u64)
+
+    p.enter_object() catch { _ => fail LoadError { msg: "root not json object" } }
+    loop {
+        let kf = p.next_field_key() catch { _ => fail LoadError { msg: "root key parse failed" } }
+        let .Some(kraw) = kf else { break }
+        if std.json.key_eq(kraw, "added_tokens") {
+            p.enter_array() catch { _ => fail LoadError { msg: "added_tokens not array" } }
+            loop {
+                let ek = p.next_elem_kind() catch { _ => fail LoadError { msg: "added_tokens elem" } }
+                let .Some(_) = ek else { break }
+                p.enter_object() catch { _ => fail LoadError { msg: "added_token not obj" } }
+                let at_id: u32 = NO_TOKEN
+                let at_content = Vec.with_capacity_u8(32u64)
+                loop {
+                    let ak = p.next_field_key() catch { _ => fail LoadError { msg: "added_token key" } }
+                    let .Some(akraw) = ak else { break }
+                    if std.json.key_eq(akraw, "id") {
+                        let v = p.read_u64() catch { _ => fail LoadError { msg: "added_token id" } }
+                        at_id = v.to_u32()
+                    } else if std.json.key_eq(akraw, "content") {
+                        val_scratch.clear()
+                        let s = p.read_str_bytes(mut val_scratch) catch { _ => fail LoadError { msg: "added_token content" } }
+                        at_content.clear()
+                        at_content.push_bytes(s)
+                    } else {
+                        p.skip_value() catch { _ => fail LoadError { msg: "added_token skip" } }
+                    }
+                }
+                if at_id != NO_TOKEN && at_content.len() > 0u64 {
+                    let uid = at_id.to_u64()
+                    if uid + 1u64 > max_id {
+                        max_id = uid + 1u64
+                    }
+                    let _ = store_vocab_entry(mut vocab_bytes, mut vocab_spans, uid, at_content)
+                    if at_content.len() >= 2u64 && at_content[0u64] == '<' {
+                        let b1 = at_content[1u64]
+                        if b1 == '|' {
+                            added_pipe.push(AddedToken { id: at_id, bytes: move at_content })
+                        } else if b1 == 't' {
+                            added_t.push(AddedToken { id: at_id, bytes: move at_content })
+                        } else if b1 == '/' {
+                            added_slash.push(AddedToken { id: at_id, bytes: move at_content })
+                        } else {
+                            added_other.push(AddedToken { id: at_id, bytes: move at_content })
+                        }
+                    } else {
+                        added_other.push(AddedToken { id: at_id, bytes: move at_content })
+                    }
+                }
+            }
+        } else if std.json.key_eq(kraw, "model") {
+            p.enter_object() catch { _ => fail LoadError { msg: "model not object" } }
+            loop {
+                let mk = p.next_field_key() catch { _ => fail LoadError { msg: "model key" } }
+                let .Some(mkraw) = mk else { break }
+                if std.json.key_eq(mkraw, "vocab") {
+                    p.enter_object() catch { _ => fail LoadError { msg: "vocab not object" } }
+                    loop {
+                        key_scratch.clear()
+                        let vk = p.next_field_key_bytes(mut key_scratch) catch { _ => fail LoadError { msg: "vocab key" } }
+                        let .Some(tok_utf8) = vk else { break }
+                        decode_bytelevel(inv, tok_utf8, mut raw_a)
+                        let id_u64 = p.read_u64() catch { _ => fail LoadError { msg: "vocab id" } }
+                        let id = id_u64.to_u32()
+                        if id_u64 + 1u64 > max_id {
+                            max_id = id_u64 + 1u64
+                        }
+                        let off = store_vocab_entry(mut vocab_bytes, mut vocab_spans, id_u64, raw_a)
+                        let rlen = raw_a.len()
+                        if rlen == 1u64 {
+                            single_byte.items.set(raw_a[0u64].to_u64(), id)
+                        } else if rlen == 2u64 {
+                            let k2 = (raw_a[0u64].to_u64() << 8u64) | raw_a[1u64].to_u64()
+                            two_byte.items.set(k2, id)
+                        } else if rlen >= 3u64 {
+                            word_insert(mut word_slots, raw_a, off, id)
+                        }
+                    }
+                } else if std.json.key_eq(mkraw, "merges") {
+                    p.enter_array() catch { _ => fail LoadError { msg: "merges not array" } }
+                    loop {
+                        let ek = p.next_elem_kind() catch { _ => fail LoadError { msg: "merge elem" } }
+                        let .Some(kind) = ek else { break }
+                        if kind is .Array {
+                            p.enter_array() catch { _ => fail LoadError { msg: "merge pair array" } }
+                            let _ = p.next_elem_kind() catch { _ => fail LoadError { msg: "merge p0" } }
+                            key_scratch.clear()
+                            let s0 = p.read_str_bytes(mut key_scratch) catch { _ => fail LoadError { msg: "merge s0" } }
+                            decode_bytelevel(inv, s0, mut raw_a)
+                            let _ = p.next_elem_kind() catch { _ => fail LoadError { msg: "merge p1" } }
+                            val_scratch.clear()
+                            let s1 = p.read_str_bytes(mut val_scratch) catch { _ => fail LoadError { msg: "merge s1" } }
+                            decode_bytelevel(inv, s1, mut raw_b)
+                            let _ = p.next_elem_kind() catch { _ => fail LoadError { msg: "merge end" } }
+                        } else {
+                            val_scratch.clear()
+                            let s = p.read_str_bytes(mut val_scratch) catch { _ => fail LoadError { msg: "merge str" } }
+                            let sp = std.bytes.find_byte(s, 0u64, s.len(), ' ')
+                            decode_bytelevel(inv, s[0u64..sp], mut raw_a)
+                            decode_bytelevel(inv, s[sp + 1u64..s.len()], mut raw_b)
+                        }
+                        raw_ab.clear()
+                        raw_ab.push_bytes(raw_a)
+                        raw_ab.push_bytes(raw_b)
+                        let id_a = lookup_any_raw(single_byte, two_byte, word_slots, vocab_bytes, raw_a)
+                        let id_b = lookup_any_raw(single_byte, two_byte, word_slots, vocab_bytes, raw_b)
+                        let id_ab = lookup_any_raw(single_byte, two_byte, word_slots, vocab_bytes, raw_ab)
+                        if id_a != NO_TOKEN && id_b != NO_TOKEN && id_ab != NO_TOKEN {
+                            pair_insert(mut pair_table, id_a, id_b, id_ab)
+                        }
+                    }
+                } else {
+                    p.skip_value() catch { _ => fail LoadError { msg: "model skip" } }
+                }
+            }
+        } else {
+            p.skip_value() catch { _ => fail LoadError { msg: "root skip" } }
+        }
+    }
+
+    added_pipe.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
+    added_t.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
+    added_slash.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
+    added_other.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
+
+    // Pad vocab_bytes by 16 zero bytes so 8-byte unaligned loads at tail never trap
+    vocab_bytes.push_u64_le(0u64)
+    vocab_bytes.push_u64_le(0u64)
+
+    Tokenizer {
+        single_byte: move single_byte,
+        two_byte: move two_byte,
+        word_slots: move word_slots,
+        pair_table: move pair_table,
+        vocab_bytes: move vocab_bytes,
+        vocab_spans: move vocab_spans,
+        vocab_size: max_id,
+        added_pipe: move added_pipe,
+        added_t: move added_t,
+        added_slash: move added_slash,
+        added_other: move added_other,
+    }
+}
+
+/// Blazing-fast decode directly from flat raw-byte vocab pool using 8-byte unaligned stores.
+@overflow(wrap)
+pub fn Tokenizer.decode_bytes(tok: Tokenizer, ids: [u32]) -> Vec<u8> {
+    let n = ids.len()
+    let spans = tok.vocab_spans.view_of()
+    let vbytes = tok.vocab_bytes.view_of()
+    let vmax = tok.vocab_size
+    if spans.len() < vmax {
+        return []
+    }
+    let total: u64 = 0u64
+    for i in 0u64..n {
+        let id = ids[i].to_u64()
+        if id < vmax {
+            total += spans[id] & 65535u64
+        }
+    }
+    // Allocate total + 8 bytes so 8-byte unaligned stores for tokens <= 8 bytes never overflow!
+    let out = Vec.zeroed_u8(total + 8u64)
+    let dst = out.items
+    let at: u64 = 0u64
+    for i in 0u64..n {
+        let id = ids[i].to_u64()
+        if id < vmax {
+            let sp = spans[id]
+            let off = sp >> 16u64
+            let len = sp & 65535u64
+            if len <= 8u64 {
+                if len > 0u64 {
+                    let w = std.bytes.load_u64_le(vbytes, off)
+                    std.bytes.store_u64_le(mut dst, at, w)
+                    at += len
+                }
+            } else {
+                std.buf.copy_from_slice(mut dst, at, vbytes, off, len)
+                at += len
+            }
+        }
+    }
+    out.items = move dst
+    out.truncate(total)
+    out
+}
+
+pub fn Tokenizer.decode(tok: Tokenizer, ids: [u32]) -> str {
+    let b = tok.decode_bytes(ids)
+    let bb = std.bytes.Bytes.from_vec(move b)
+    bb.into_str_lossy()
+}

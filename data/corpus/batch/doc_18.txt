@@ -1,0 +1,68 @@
+<|im_start|>user
+Doc #18 (tag=alpha_4):
+           }
+
+            let mut sum_exp = 0.0f32;
+            for sc in &mut scores {
+                *sc = (*sc - max_s).exp();
+                sum_exp += *sc;
+            }
+
+            for d in 0..head_dim {
+                let mut acc = 0.0f32;
+                for s in 0..active_len {
+                    let kv_base = (s * n_kv_heads + kvh) * head_dim;
+                    acc += (scores[s] / sum_exp) * v_in[kv_base + d].to_f32();
+                }
+                want[q_base + d] = acc;
+            }
+        }
+    }
+
+    let q_dev = DeviceBuffer::from_host(stream, &q_in)?;
+    let k_dev = DeviceBuffer::from_host(stream, &k_in)?;
+    let v_dev = DeviceBuffer::from_host(stream, &v_in)?;
+    let mut out_dev = DeviceBuffer::<T>::zeroed(stream, n_q_tokens * n_q_heads * head_dim)?;
+
+    let launch = mod_attn.prepare_gqa_attention::<T>(LaunchConfig2D::new(
+        (n_q_tokens as u32, n_q_heads as u32),
+        (head_dim as u32, 1),
+        0,
+    ))?;
+
+    mod_attn.gqa_attention::<T>(
+        stream,
+        &launch,
+        &q_dev,
+        &k_dev,
+        &v_dev,
+        &mut out_dev,
+        n_q_heads as u32,
+        n_kv_heads as u32,
+        head_dim as u32,
+        n_q_tokens as u32,
+        past_len as u32,
+        scale,
+    )?;
+
+    let got = out_dev.to_host_vec(stream)?;
+    check_err(
+        &format!("gqa_attention<{tag}> [{label}]"),
+        max_abs_err(&got, &want),
+        tol,
+    )
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let ctx = CudaContext::new(0)?;
+    let stream = ctx.default_stream();
+    let module = load_module(&ctx)?;
+
+    let (mod_elem, mod_swiglu, mod_rope, mod_rms, mod_attn) = unsafe {
+        (
+            elemwise::gpu::from_module(Arc::clone(&module))?,
+            swiglu::gpu::from_module(Arc::clone(&module))?,
+            rope::gpu::from_module(Arc::clone(&module))?,
+            rmsnorm::gpu::from_module(Arc::clone(&module))?,
+            attention::gpu::from_module(Arc::clone
+<|im_end|>

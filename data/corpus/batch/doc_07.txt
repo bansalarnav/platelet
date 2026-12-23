@@ -1,0 +1,39 @@
+<|im_start|>user
+Doc #7 (tag=alpha_0):
+e new operations or kernels; an adapter cannot eliminate that work.
+
+Begin with compiled-in Rust model implementations. Dynamic plugins and a general
+graph compiler are not initial requirements. Validate the boundaries with a
+second architecture before declaring the adapter API stable.
+
+### Rust and CUDA implementation
+
+Use Rust for the runtime and resource ownership. Use established CUDA libraries
+such as cuBLAS for the initial matrix multiplications. Evaluate cuda-oxide for
+custom kernels, starting with a small operation before relying on it broadly.
+CUDA C++ kernels and existing attention implementations are also acceptable.
+
+Keep kernel selection separate from model semantics. Replacing a normalization
+or attention implementation should not require redesigning a model adapter.
+Pin and validate toolchains on the actual A4500 hardware. Avoid making progress
+depend on experimental compiler support or newer-GPU-only instructions.
+
+### Execution choices are parameters, not constants
+
+The engine should not hard-code scheduling and parallelism choices that the
+right answer depends on. In particular, keep these independently controllable:
+
+- Compute batch size: how many requests share each read of the weights.
+- Communication tile size: how much of an output must be ready before it is
+  sent to the next TP rank or pipeline stage.
+- Pipeline depth: how many independent batches are in flight, and their buffers.
+- Prefill chunk size and the prefill/decode mix.
+- Stream count, KV cache allocation, layer-to-stage split, and TP/PP layout.
+
+The first Rust pipeline experiments coupled the first three: four pipeline
+slots at fixed concurrency meant smaller GEMMs and more weight traffic, so
+throughput fell even though both stages were busy 99.94% of steady decode.
+Keeping 48 rows per slot and raising concurrency (2 × 48 at C=96 versus 4 × 48
+at C=192) recovered that loss, but the two runs differ in concurrency, so they
+do not isol
+<|im_end|>

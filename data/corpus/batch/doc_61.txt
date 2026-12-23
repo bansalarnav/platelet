@@ -1,0 +1,52 @@
+<|im_start|>user
+Doc #61 (tag=alpha_5):
+      let first_diff = reference
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .zip(&r.output_tokens)
+                    .filter(|(a, b)| a[0] != b[0])
+                    .count();
+                let hash = token_hash(&r.output_tokens);
+                let changed = usize::from(*hashes.entry(mode).or_insert(hash) != hash);
+                let last = r.ttft_ms.iter().copied().fold(0., f64::max);
+                let ms = r.total_elapsed_s * 1000.;
+                let interval = if out > 1 {
+                    (ms - last) / ((out - 1) as f64)
+                } else {
+                    0.
+                };
+                let p95 = |mut values: Vec<f64>| {
+                    values.sort_by(f64::total_cmp);
+                    values[(values.len() * 95).div_ceil(100) - 1]
+                };
+                println!(
+                    "{tp},{pp},{chunk},{c},{n},{out},{rep},{mode},{:.4},{ms:.4},{:.4},{last:.4},{interval:.5},{:.4},{dt},{dr},{start},{end},{workload},{tokens},{first_diff},{hash:016x},{changed},{:.5},{:.5},{:.4},{:.4},{}",
+                    r.aggregate_output_tok_s,
+                    median(r.ttft_ms.clone()),
+                    median(r.e2e_ms.clone()),
+                    median(r.tpot_ms.clone()),
+                    p95(r.tpot_ms),
+                    p95(r.ttft_ms),
+                    p95(r.e2e_ms),
+                    engine.kv_capacity_tokens()
+                );
+                if dt > 0 && env_num("STRICT", 1)? != 0 {
+                    return Err(format!("{mode} at {c} differs at {dt} positions"));
+                }
+            }
+            order.rotate_left(1);
+        }
+    }
+    if let Some(t) = trace {
+        unsafe {
+            (t.activity)(0);
+        }
+    }
+    Ok(())
+}
+
+
+// === benchmarks/rust-tp2-pp2-engine/comparison/roofline/serving.rs ===
+//! Saturated and paced streams with heterogeneous decode lengths and 
+<|im_end|>

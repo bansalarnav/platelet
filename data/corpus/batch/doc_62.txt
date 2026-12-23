@@ -1,0 +1,72 @@
+<|im_start|>user
+Doc #62 (tag=alpha_6):
+s scheduled arrival (queueing included).
+use super::{Workload, diff, env_num, median, set_mode};
+use chug::engine::pipeline::{PipelineEngine, live::Request};
+use std::{
+    env,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn p95(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[(v.len() * 95).div_ceil(100) - 1]
+}
+
+struct Round {
+    rate: f64,
+    elapsed: f64,
+    first: Vec<f64>,
+    total: Vec<f64>,
+    gaps: Vec<f64>,
+    outputs: Vec<Vec<u32>>,
+    stats: chug::engine::pipeline::live::Stats,
+}
+
+fn run(
+    engine: &mut PipelineEngine,
+    inputs: &[Vec<u32>],
+    limits: &[usize],
+    cap: usize,
+    period: u64,
+    fixed: Option<&[Vec<u32>]>,
+) -> Result<Round, String> {
+    let (tx, rx) = mpsc::channel();
+    let mut readers = Vec::new();
+    let mut waiting = Vec::new();
+    for (i, p) in inputs.iter().enumerate() {
+        let (reply, read) = mpsc::channel();
+        readers.push(read);
+        let request = Request {
+            prompt: p.clone(),
+            limit: limits[i],
+            stop_on_eos: false,
+            reply,
+        };
+        if period == 0 {
+            tx.send(request).map_err(|_| "send failed")?;
+        } else {
+            waiting.push(request);
+        }
+    }
+    let serve = |engine: &mut PipelineEngine, rx| match fixed {
+        Some(reference) => engine.score_live_prefixes(rx, cap, reference),
+        None => engine.serve(rx, cap, true),
+    };
+    let start = Instant::now();
+    let at = |i: usize| start + Duration::from_micros(period * i as u64);
+    let stats = if period == 0 {
+        drop(tx);
+        serve(engine, rx)?
+    } else {
+        thread::scope(|s| {
+            s.spawn(move || {
+                for (i, r) in waiting.into_iter().enumerate() {
+                    thread::sleep(at(i).saturating_duration_since(Instant::now()));
+                    if tx.send(r).is_err() {
+                        break;
+                    }
+          
+<|im_end|>

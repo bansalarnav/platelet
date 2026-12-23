@@ -1,0 +1,52 @@
+<|im_start|>user
+Doc #55 (tag=alpha_6):
+},{c},{input},{output},{trial},{name},{elapsed:.6},{rate:.3}",
+                    args[2]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+
+// === benchmarks/rust-tp2-pp2-engine/comparison/roofline/agreement.rs ===
+//! Separate exact top-1 disagreement from downstream autoregressive drift.
+use super::{Workload, diff, set_mode};
+use chug::engine::pipeline::PipelineEngine;
+
+pub(super) fn check(
+    engine: &mut PipelineEngine,
+    jobs: &[(usize, usize, usize)],
+    text: &Workload,
+    modes: &[&str],
+    chunk: usize,
+) -> Result<(), String> {
+    let tp = engine.parallel.tp_size;
+    let pp = engine.parallel.pp_size;
+    println!(
+        "tp,pp,chunk,c,prompt,output,input_tokens,reference,mode,positions,free_diff,free_requests,fixed_diff,fixed_requests,first_diff"
+    );
+    for &(c, n, out) in jobs {
+        let input = text.prompts(c, n)?;
+        let tokens = input.iter().map(Vec::len).sum::<usize>();
+        let first = modes[0];
+        set_mode(engine, first, chunk)?;
+        let reference = engine.generate_batch(&input, out, false)?.output_tokens;
+        for &name in modes {
+            set_mode(engine, name, chunk)?;
+            let free = engine.generate_batch(&input, out, false)?.output_tokens;
+            let fixed = engine
+                .score_fixed_prefixes(&input, &reference)?
+                .output_tokens;
+            let (ft, fr) = diff(&reference, &free);
+            let (tt, tr) = diff(&reference, &fixed);
+            let mut first_diff = 0;
+            for ((target, own), forced) in reference.iter().zip(&free).zip(&fixed) {
+                let error = |x: &Vec<u32>| x.iter().zip(target).position(|(a, b)| a != b);
+                // Up to and including the first difference, both runs have
+                // identical inputs, so the entire prefix must agree.
+                if error(own) != error(forced)
+                    || own[..=error(own).unwrap_or(out - 1)]
+               
+<|im_end|>

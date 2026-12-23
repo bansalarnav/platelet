@@ -1,0 +1,41 @@
+<|im_start|>user
+Doc #8 (tag=alpha_1):
+lines at matched
+concurrency before drawing conclusions.
+
+Directions worth testing, in rough order of cost:
+
+1. Raise concurrency while holding per-slot batch size, up to the KV-cache
+   limit, and find where throughput peaks for each layout.
+2. Split communication from compute granularity: a large GEMM that publishes
+   finished output tiles so transfers start before the whole GEMM ends. This
+   likely needs custom GEMM kernels with explicit tile-level synchronization.
+3. Apply the same overlap to TP reductions, which happen about twice per layer
+   (about 128 times per forward pass in TP2) rather than once per stage boundary.
+
+Longer term, the engine should choose these values itself, on three timescales:
+
+- At startup, profile the hardware and model: link bandwidths, per-shape GEMM
+  costs, communication costs, KV capacity, and candidate layouts and splits.
+- At runtime, pick among precompiled execution plans (keeping kernels
+  specialized and CUDA graphs replayable) to suit the current load: batch size,
+  tile size, pipeline depth, prefill chunking, prefill/decode ratio.
+- From feedback, update the cost model with measured timings, optimizing for a
+  stated goal: throughput, TTFT, inter-token latency, throughput under a latency
+  bound, or energy per token.
+
+Changing weight placement (for example TP4 to PP4) is expensive, so layout
+changes belong on a slow timescale, if they happen during serving at all. The
+expectation that different workloads favor different layouts (TP4 for a single
+interactive user, TP2 / PP2 for moderate concurrency, PP4 for large offline
+batches) is a hypothesis for the profiler to test, not a design input.
+
+Build the tunable parameters into the scheduler and kernel interfaces first.
+Automatic selection comes after hand-tuned plans have shown which parameters
+matter.
+
+## Existing evidence and references
+
+The Rust executable is currently a skeleton. Significant benchmark and reference
+work a
+<|im_end|>

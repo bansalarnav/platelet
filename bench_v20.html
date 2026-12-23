@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground, #e5e7eb);
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .kpi {
+    background: var(--card, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: var(--radius, 8px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    margin-top: 2px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--foreground, #f3f4f6);
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--success, #22c55e);
+    margin-top: 2px;
+  }
+  .section {
+    background: var(--card, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: var(--radius, 8px);
+    padding: 16px;
+  }
+  .sec-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .sec-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground, #f3f4f6);
+  }
+  .sec-note {
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+  }
+  .legend {
+    display: flex;
+    gap: 14px;
+    font-size: 11.5px;
+    color: var(--muted-foreground, #9ca3af);
+    align-items: center;
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .rows {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 128px 1fr 116px;
+    gap: 10px;
+    align-items: center;
+  }
+  .row-name {
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--foreground, #f3f4f6);
+  }
+  .row-meta {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #9ca3af);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+  .bars {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .bar-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 14px;
+  }
+  .bar-track {
+    flex: 1;
+    height: 10px;
+    background: var(--secondary, rgba(255,255,255,0.06));
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 3px;
+  }
+  .bar-val {
+    width: 68px;
+    text-align: right;
+    font-size: 11px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--muted-foreground, #9ca3af);
+    white-space: nowrap;
+  }
+  .bar-val.blood {
+    color: var(--foreground, #f3f4f6);
+    font-weight: 700;
+  }
+  .pills {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    align-items: flex-end;
+  }
+  .pill {
+    font-size: 10.5px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+    background: var(--secondary, rgba(255,255,255,0.08));
+    color: var(--foreground, #e5e7eb);
+    border: 1px solid var(--border, rgba(255,255,255,0.12));
+  }
+  .pill.win {
+    color: var(--success, #22c55e);
+    border-color: color-mix(in srgb, var(--success, #22c55e) 35%, transparent);
+    background: color-mix(in srgb, var(--success, #22c55e) 12%, transparent);
+    font-weight: 600;
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 620px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr; }
+    .row { grid-template-columns: 100px 1fr 96px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">Head-to-Head Score</div>
+      <div class="kpi-val">9 / 9</div>
+      <div class="kpi-sub">Clean sweep vs HF &amp; FT</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">HF 1.0 Token Parity</div>
+      <div class="kpi-val">100.00%</div>
+      <div class="kpi-sub">0 diffs (61 edges + all corpora)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Batch MT Throughput</div>
+      <div class="kpi-val">2.11 GB/s</div>
+      <div class="kpi-sub">Peak 2.39 GB/s (1.76× FT)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Model Load Time</div>
+      <div class="kpi-val">142.5 ms</div>
+      <div class="kpi-sub">12.7× faster than FT</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="sec-head">
+      <div>
+        <div class="sec-title">Single-Thread Throughput (MB/s, higher is better)</div>
+        <div class="sec-note">5-round alternating interleaved medians · Qwen/Qwen3-30B-A3B · pure Blood (--opt=3 --lto=full) vs Rust (LTO=fat, target-cpu=native)</div>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="dot" style="background:var(--chart-1, #ef4444)"></span>Blood V20</span>
+        <span class="leg-item"><span class="dot" style="background:var(--chart-2, #3b82f6)"></span>fastokens 0.3.7</span>
+        <span class="leg-item"><span class="dot" style="background:var(--chart-3, #9ca3af)"></span>HF tokenizers 1.0</span>
+      </div>
+    </div>
+    <div class="rows" id="st-rows"></div>
+  </div>
+
+  <div class="section">
+    <div class="sec-head">
+      <div>
+        <div class="sec-title">Multi-Thread Batch Throughput (MB/s, higher is better)</div>
+        <div class="sec-note">6T persistent spin-park work-stealing pool vs fastokens fanout &amp; HF Rayon</div>
+      </div>
+    </div>
+    <div class="rows" id="mt-rows"></div>
+  </div>
+
+  <div class="section">
+    <div class="sec-head">
+      <div>
+        <div class="sec-title">Model Load Latency (ms, lower is better)</div>
+        <div class="sec-note">Streaming std.json.Pull load of 11 MB Qwen3-30B tokenizer.json -> ready lookup tables</div>
+      </div>
+    </div>
+    <div class="rows" id="load-rows"></div>
+  </div>
+</div>
+
+<script>
+const C_BLOOD = 'var(--chart-1, #ef4444)';
+const C_FT = 'var(--chart-2, #3b82f6)';
+const C_HF = 'var(--chart-3, #9ca3af)';
+
+const stData = [
+  { name: 'short_prompt', meta: '229 B · 44 tok', blood: 230.4, ft: 81.6, hf: 67.5 },
+  { name: 'medium_code', meta: '15.7 KB · 4.4K tok', blood: 488.9, ft: 221.5, hf: 126.5 },
+  { name: 'long_context', meta: '262 KB · 66.8K tok', blood: 377.9, ft: 338.2, hf: 93.9 },
+  { name: 'multilingual', meta: '34.1 KB · 11.2K tok', blood: 146.1, ft: 132.3, hf: 53.7 },
+  { name: 'batch_64 (1T)', meta: '128 KB · 64 docs', blood: 298.2, ft: 232.1, hf: 120.5 },
+  { name: 'decode_long', meta: '66.8K tok -> UTF-8', blood: 734.3, ft: 27.1, hf: 216.5 },
+];
+
+const mtData = [
+  { name: 'batch_64 (MT)', meta: '128 KB · 64 docs', blood: 951.8, ft: 443.5, hf: 109.5 },
+  { name: 'batch_1mb (MT)', meta: '1.01 MB · 64 docs', blood: 2110.6, ft: 1196.8, hf: 334.7 },
+];
+
+const loadData = [
+  { name: 'Load JSON', meta: '151,669 vocab', blood: 142.5, ft: 1809.5, hf: 1355.2, lowerBetter: true },
+];
+
+function renderGroup(containerId, items, unit, compact) {
+  const el = document.getElementById(containerId);
+  const maxVal = Math.max(...items.flatMap(d => [d.blood, d.ft, d.hf]));
+  for (const d of items) {
+    const vsFt = d.lowerBetter ? (d.ft / d.blood) : (d.blood / d.ft);
+    const vsHf = d.lowerBetter ? (d.hf / d.blood) : (d.blood / d.hf);
+    const row = document.createElement('div');
+    row.className = 'row';
+    if (compact) row.style.gridTemplateColumns = '94px 1fr 82px';
+    const pct = v => Math.max(2, (v / maxVal) * 100).toFixed(1) + '%';
+    const fmt = v => v >= 1000 ? v.toFixed(0) + ' ' + unit : v.toFixed(1) + ' ' + unit;
+    row.innerHTML = `
+      <div>
+        <div class="row-name">${d.name}</div>
+        <div class="row-meta">${d.meta}</div>
+      </div>
+      <div class="bars">
+        <div class="bar-line">
+          <div class="bar-track"><div class="bar-fill" style="width:${pct(d.blood)};background:${C_BLOOD}"></div></div>
+          <div class="bar-val blood">${fmt(d.blood)}</div>
+        </div>
+        <div class="bar-line">
+          <div class="bar-track"><div class="bar-fill" style="width:${pct(d.ft)};background:${C_FT}"></div></div>
+          <div class="bar-val">${fmt(d.ft)}</div>
+        </div>
+        <div class="bar-line">
+          <div class="bar-track"><div class="bar-fill" style="width:${pct(d.hf)};background:${C_HF}"></div></div>
+          <div class="bar-val">${fmt(d.hf)}</div>
+        </div>
+      </div>
+      <div class="pills">
+        <span class="pill win">${vsFt.toFixed(2)}× vs FT</span>
+        <span class="pill">${vsHf.toFixed(2)}× vs HF</span>
+      </div>
+    `;
+    el.appendChild(row);
+  }
+}
+
+renderGroup('st-rows', stData, 'MB/s', false);
+renderGroup('mt-rows', mtData, 'MB/s', false);
+renderGroup('load-rows', loadData, 'ms', false);
+</script>
+</body>
+</html>

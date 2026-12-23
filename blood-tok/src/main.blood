@@ -1,0 +1,462 @@
+namespace qwen3_tok
+
+fn out_str(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(s)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn read_u32_file(path: str) -> Vec<u32> needs { std.sys.Fs } fails { LoadError } {
+    let raw = std.sys.Fs.read(path) catch { _ => fail LoadError { msg: "failed to read truth file: $path" } }
+    let count = raw.len() >> 2u64
+    let out: Vec<u32> = Vec.with_capacity(count)
+    for i in 0u64..count {
+        out.push(std.bytes.load_u32_le(raw, i << 2u64))
+    }
+    out
+}
+
+fn verify_ids(name: str, got: [u32], want: [u32]) -> bool needs { std.sys.Stdio } {
+    if got.len() == want.len() {
+        let ok = true
+        let first_diff: u64 = 0u64
+        for i in 0u64..got.len() {
+            if got[i] != want[i] {
+                ok = false
+                first_diff = i
+                break
+            }
+        }
+        if ok { return true }
+        let g = got[first_diff]
+        let w = want[first_diff]
+        out_str("  MISMATCH $name at idx $first_diff: got=$g want=$w\n")
+        return false
+    }
+    let gl = got.len()
+    let wl = want.len()
+    out_str("  LEN MISMATCH $name: got=$gl want=$wl\n")
+    let lim = if gl < wl { gl } else { wl }
+    for i in 0u64..lim {
+        if got[i] != want[i] {
+            let g = got[i]
+            let w = want[i]
+            out_str("    first diff at idx $i: got=$g want=$w\n")
+            break
+        }
+    }
+    false
+}
+
+fn median_u64(mut xs: Vec<u64>) -> u64 {
+    xs.sort()
+    xs[xs.len() >> 1u64]
+}
+
+fn fmt_f1(v: f64) -> str {
+    let scaled = (v * 10.0 + 0.5).to_u64()
+    let whole = scaled / 10u64
+    let frac = scaled % 10u64
+    "$whole.$frac"
+}
+
+fn fmt_f2(v: f64) -> str {
+    let scaled = (v * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100u64
+    let frac = scaled % 100u64
+    if frac < 10u64 { "$whole.0$frac" } else { "$whole.$frac" }
+}
+
+fn print_bench_row(name: str, bytes: u64, toks: u64, med_ns: u64) needs { std.sys.Stdio } {
+    let secs = med_ns.to_f64() * 1e-9
+    let mbs = bytes.to_f64() / secs / 1e6
+    let mtoks = toks.to_f64() / secs / 1e6
+    let mbs_s = fmt_f1(mbs)
+    let mtoks_s = fmt_f2(mtoks)
+    out_str("  $name  bytes=$bytes  tokens=$toks  med=${med_ns}ns  ${mbs_s} MB/s  (${mtoks_s} Mtok/s)\n")
+}
+
+fn run_session_bench(
+    tok: Tokenizer,
+    name: str,
+    data: [u8],
+    warmup: u64,
+    samples: u64,
+    iters: u64,
+) needs { std.sys.Stdio } {
+    let sess = Session.new()
+    let last_toks: u64 = 0u64
+    for _ in 0u64..warmup {
+        let ids = tok.encode_with_session(data, mut sess)
+        last_toks = ids.len().black_box()
+    }
+    let times: Vec<u64> = Vec.with_capacity(samples)
+    for _ in 0u64..samples {
+        let t0 = std.perf.now_ns()
+        for _ in 0u64..iters {
+            let ids = tok.encode_with_session(data, mut sess)
+            last_toks = ids.len().black_box()
+        }
+        times.push((std.perf.now_ns() - t0) / iters)
+    }
+    print_bench_row(name, data.len(), last_toks, median_u64(mut times))
+}
+
+fn run_session_reuse_bench(
+    tok: Tokenizer,
+    name: str,
+    data: [u8],
+    warmup: u64,
+    samples: u64,
+    iters: u64,
+) needs { std.sys.Stdio } {
+    let sess = Session.new()
+    let out: Vec<u32> = Vec.with_capacity((data.len() >> 2u64) + (data.len() >> 3u64) + 64u64)
+    let last_toks: u64 = 0u64
+    for _ in 0u64..warmup {
+        out.clear()
+        tok.encode_with_session_into(data, mut sess, mut out)
+        last_toks = out.len().black_box()
+    }
+    let times: Vec<u64> = Vec.with_capacity(samples)
+    for _ in 0u64..samples {
+        let t0 = std.perf.now_ns()
+        for _ in 0u64..iters {
+            out.clear()
+            tok.encode_with_session_into(data, mut sess, mut out)
+            last_toks = out.len().black_box()
+        }
+        times.push((std.perf.now_ns() - t0) / iters)
+    }
+    print_bench_row(name, data.len(), last_toks, median_u64(mut times))
+}
+
+fn run_cold_bench(
+    tok: Tokenizer,
+    name: str,
+    data: [u8],
+    warmup: u64,
+    samples: u64,
+    iters: u64,
+) needs { std.sys.Stdio } {
+    let last_toks: u64 = 0u64
+    for _ in 0u64..warmup {
+        let ids = tok.encode(data)
+        last_toks = ids.len().black_box()
+    }
+    let times: Vec<u64> = Vec.with_capacity(samples)
+    for _ in 0u64..samples {
+        let t0 = std.perf.now_ns()
+        for _ in 0u64..iters {
+            let ids = tok.encode(data)
+            last_toks = ids.len().black_box()
+        }
+        times.push((std.perf.now_ns() - t0) / iters)
+    }
+    print_bench_row(name, data.len(), last_toks, median_u64(mut times))
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { LoadError } {
+    let args = std.os.args()
+    let data_dir = if args.len() > 0u64 { args[0u64] } else { "../data" }
+    let do_diag = args.len() > 1u64 && args[1u64] == "--diag"
+
+    let t0 = std.perf.now_ns()
+    let tok = Tokenizer.from_file("$data_dir/tokenizer.json")?
+    let load_ms = (std.perf.now_ns() - t0).to_f64() / 1e6
+    let load_s = fmt_f1(load_ms)
+    out_str("Loaded Qwen3-30B tokenizer.json in ${load_s}ms (vocab=${tok.vocab_size})\n")
+
+    // 1. Verify 61 edge cases (both cold AND session-cached!)
+    let edge_raw = std.sys.Fs.read_text("$data_dir/corpus/edge_cases.json") catch { _ => fail LoadError { msg: "read edge_cases.json" } }
+    let truth_raw = std.sys.Fs.read_text("$data_dir/truth/edge_cases_truth.json") catch { _ => fail LoadError { msg: "read edge_cases_truth.json" } }
+    let edges: Vec<str> = std.json.decode(edge_raw) catch { _ => fail LoadError { msg: "decode edge_cases.json" } }
+    let truths: Vec<Vec<u32>> = std.json.decode(truth_raw) catch { _ => fail LoadError { msg: "decode edge_cases_truth.json" } }
+
+    let sess_v = Session.new()
+    let edge_mismatches: u64 = 0u64
+    for i in 0u64..edges.len() {
+        let got_cold = tok.encode(edges[i])
+        let got_sess = tok.encode_with_session(edges[i], mut sess_v)
+        let got_sess2 = tok.encode_with_session(edges[i], mut sess_v)
+        if !verify_ids("edge_cold#$i", got_cold, truths[i]) ||
+           !verify_ids("edge_sess#$i", got_sess, truths[i]) ||
+           !verify_ids("edge_sess2#$i", got_sess2, truths[i]) {
+            edge_mismatches += 1u64
+        }
+    }
+    out_str("Edge cases (${edges.len()} total, cold+sess+warm): mismatches vs HF = $edge_mismatches\n")
+
+    // 2. Load corpora & verify 100% parity (cold + session + warm + batch + decode!)
+    let short_data = std.sys.Fs.read("$data_dir/corpus/short_prompt.txt") catch { _ => fail LoadError { msg: "read short" } }
+    let med_data = std.sys.Fs.read("$data_dir/corpus/medium_code.txt") catch { _ => fail LoadError { msg: "read med" } }
+    let long_data = std.sys.Fs.read("$data_dir/corpus/long_context.txt") catch { _ => fail LoadError { msg: "read long" } }
+    let multi_data = std.sys.Fs.read("$data_dir/corpus/multilingual.txt") catch { _ => fail LoadError { msg: "read multi" } }
+
+    let short_truth = read_u32_file("$data_dir/truth/short_prompt.u32")?
+    let med_truth = read_u32_file("$data_dir/truth/medium_code.u32")?
+    let long_truth = read_u32_file("$data_dir/truth/long_context.u32")?
+    let multi_truth = read_u32_file("$data_dir/truth/multilingual.u32")?
+
+    let ok_all = verify_ids("short_cold", tok.encode(short_data), short_truth)
+        && verify_ids("med_cold", tok.encode(med_data), med_truth)
+        && verify_ids("long_cold", tok.encode(long_data), long_truth)
+        && verify_ids("multi_cold", tok.encode(multi_data), multi_truth)
+        && verify_ids("short_sess", tok.encode_with_session(short_data, mut sess_v), short_truth)
+        && verify_ids("med_sess", tok.encode_with_session(med_data, mut sess_v), med_truth)
+        && verify_ids("long_sess", tok.encode_with_session(long_data, mut sess_v), long_truth)
+        && verify_ids("multi_sess", tok.encode_with_session(multi_data, mut sess_v), multi_truth)
+        && verify_ids("long_warm", tok.encode_with_session(long_data, mut sess_v), long_truth)
+        && verify_ids("multi_warm", tok.encode_with_session(multi_data, mut sess_v), multi_truth)
+
+    let decoded_long = tok.decode_bytes(long_truth)
+    let ok_dec = std.bytes.eq(decoded_long, long_data)
+    if !ok_dec {
+        out_str("  DECODE MISMATCH on long_context!\n")
+    }
+
+    let batch_docs: Vec<Vec<u8>> = Vec.with_capacity(64u64)
+    let batch_bytes: u64 = 0u64
+    for i in 0u64..64u64 {
+        let num_s = if i < 10u64 { "0$i" } else { "$i" }
+        let d = std.sys.Fs.read("$data_dir/corpus/batch/doc_${num_s}.txt") catch { _ => fail LoadError { msg: "read batch doc" } }
+        batch_bytes += d.len()
+        batch_docs.push(move d)
+    }
+    let batch_truth = read_u32_file("$data_dir/truth/batch_64.u32")?
+
+    let batch_1m: Vec<Vec<u8>> = Vec.with_capacity(64u64)
+    let batch_1m_bytes: u64 = 0u64
+    for i in 0u64..64u64 {
+        let d = Vec.with_capacity_u8(med_data.len() + 32u64)
+        d.push_str("// batch_doc_$i\n")
+        d.push_bytes(med_data)
+        batch_1m_bytes += d.len()
+        batch_1m.push(move d)
+    }
+
+    let sh_batch_docs = std.sync.Shared.new(move batch_docs)
+    let sh_batch_1m = std.sync.Shared.new(move batch_1m)
+
+    // Persistent 6-thread spin-then-park worker pool (5 background workers + caller = 6 threads!)
+    let c1 = std.sync.Channel.new<WorkerMsg>(4u64)
+    let c2 = std.sync.Channel.new<WorkerMsg>(4u64)
+    let c3 = std.sync.Channel.new<WorkerMsg>(4u64)
+    let c4 = std.sync.Channel.new<WorkerMsg>(4u64)
+    let c5 = std.sync.Channel.new<WorkerMsg>(4u64)
+    let ch_out = std.sync.Channel.new<Vec<DocRes>>(16u64)
+    let so1 = ch_out.sink()
+    let so2 = ch_out.sink()
+    let so3 = ch_out.sink()
+    let so4 = ch_out.sink()
+    let so5 = ch_out.sink()
+    let sinks: Vec<std.sync.Sink<WorkerMsg>> = Vec.with_capacity(5u64)
+    sinks.push(c1.sink())
+    sinks.push(c2.sink())
+    sinks.push(c3.sink())
+    sinks.push(c4.sink())
+    sinks.push(c5.sink())
+    let next_doc = std.sync.Shared.new_atomic(0u64)
+    let sess0 = Session.new()
+
+    let ok_batch = false
+    let bmt_toks: u64 = 0u64
+    let bmt_med: u64 = 0u64
+    let b1m_toks: u64 = 0u64
+    let b1m_med: u64 = 0u64
+
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let t1 = fork { persistent_worker_loop(tok, c1, so1) }
+            let t2 = fork { persistent_worker_loop(tok, c2, so2) }
+            let t3 = fork { persistent_worker_loop(tok, c3, so3) }
+            let t4 = fork { persistent_worker_loop(tok, c4, so4) }
+            let t5 = fork { persistent_worker_loop(tok, c5, so5) }
+
+            // Parity check for batch_64_mt
+            let batch_got: Vec<u32> = Vec.with_capacity(batch_truth.len())
+            let res_v = dispatch_batch_persistent(tok, sh_batch_docs, 64u64, next_doc, sinks, ch_out, mut sess0)
+            for v in res_v {
+                for x in v { batch_got.push(x) }
+            }
+            ok_batch = verify_ids("batch_64_mt", batch_got, batch_truth)
+
+            if edge_mismatches == 0u64 && ok_all && ok_batch && ok_dec && !do_diag {
+                // Warmup + measure batch_64 (MT)
+                for _ in 0u64..16u64 {
+                    let res = dispatch_batch_persistent(tok, sh_batch_docs, 64u64, next_doc, sinks, ch_out, mut sess0)
+                    let tot: u64 = 0u64
+                    for v in res { tot += v.len() }
+                    bmt_toks = tot.black_box()
+                }
+                let bmt_times: Vec<u64> = Vec.with_capacity(11u64)
+                for _ in 0u64..11u64 {
+                    let t0 = std.perf.now_ns()
+                    for _ in 0u64..10u64 {
+                        let res = dispatch_batch_persistent(tok, sh_batch_docs, 64u64, next_doc, sinks, ch_out, mut sess0)
+                        let tot: u64 = 0u64
+                        for v in res { tot += v.len() }
+                        bmt_toks = tot.black_box()
+                    }
+                    bmt_times.push((std.perf.now_ns() - t0) / 10u64)
+                }
+                bmt_med = median_u64(mut bmt_times)
+
+                // Warmup + measure batch_1mb (MT)
+                for _ in 0u64..8u64 {
+                    let res = dispatch_batch_persistent(tok, sh_batch_1m, 64u64, next_doc, sinks, ch_out, mut sess0)
+                    let tot: u64 = 0u64
+                    for v in res { tot += v.len() }
+                    b1m_toks = tot.black_box()
+                }
+                let b1m_times: Vec<u64> = Vec.with_capacity(9u64)
+                for _ in 0u64..9u64 {
+                    let t0 = std.perf.now_ns()
+                    for _ in 0u64..5u64 {
+                        let res = dispatch_batch_persistent(tok, sh_batch_1m, 64u64, next_doc, sinks, ch_out, mut sess0)
+                        let tot: u64 = 0u64
+                        for v in res { tot += v.len() }
+                        b1m_toks = tot.black_box()
+                    }
+                    b1m_times.push((std.perf.now_ns() - t0) / 5u64)
+                }
+                b1m_med = median_u64(mut b1m_times)
+            }
+
+            // Shut down persistent workers cleanly
+            c1.close()
+            c2.close()
+            c3.close()
+            c4.close()
+            c5.close()
+            std.tasks.Task.join_ok(move t1)
+            std.tasks.Task.join_ok(move t2)
+            std.tasks.Task.join_ok(move t3)
+            std.tasks.Task.join_ok(move t4)
+            std.tasks.Task.join_ok(move t5)
+        }
+    }
+
+    for s in move sinks { std.sync.Sink.release(move s) }
+    std.sync.Sink.release(move so1)
+    std.sync.Sink.release(move so2)
+    std.sync.Sink.release(move so3)
+    std.sync.Sink.release(move so4)
+    std.sync.Sink.release(move so5)
+    std.sync.Channel.close_drain(move c1) { move m => drop_worker_msg(move m) }
+    std.sync.Channel.close_drain(move c2) { move m => drop_worker_msg(move m) }
+    std.sync.Channel.close_drain(move c3) { move m => drop_worker_msg(move m) }
+    std.sync.Channel.close_drain(move c4) { move m => drop_worker_msg(move m) }
+    std.sync.Channel.close_drain(move c5) { move m => drop_worker_msg(move m) }
+    std.sync.Channel.release(move ch_out)
+    std.sync.Shared.release_atomic(move next_doc)
+
+    if edge_mismatches == 0u64 && ok_all && ok_batch && ok_dec {
+        out_str("ALL PARITY CHECKS PASSED (100.00% exact match vs HuggingFace tokenizers 1.0)!\n\n")
+    } else {
+        out_str("PARITY CHECK FAILED!\n")
+        std.sync.Shared.release(move sh_batch_docs)
+        std.sync.Shared.release(move sh_batch_1m)
+        return 1u8
+    }
+
+    if do_diag {
+        // Experiment 1: 16 copies of medium_code (~252 KB, same size as long_context!)
+        let med16 = Vec.with_capacity_u8(med_data.len() * 16u64)
+        for _ in 0u64..16u64 { med16.push_bytes(med_data) }
+        run_session_bench(tok, "DIAG med_x1 (15KB) ", med_data, 50u64, 11u64, 20u64)
+        run_session_bench(tok, "DIAG med_x16(252KB)", med16, 5u64, 11u64, 5u64)
+        run_session_reuse_bench(tok, "DIAG med16_reuse   ", med16, 5u64, 11u64, 5u64)
+        run_session_bench(tok, "DIAG long_alloc    ", long_data, 5u64, 11u64, 5u64)
+        run_session_reuse_bench(tok, "DIAG long_reuse    ", long_data, 5u64, 11u64, 5u64)
+        // Experiment 2: pure SIMD scan + find_lt_simd timings on long_data
+        let ts0 = std.perf.now_ns()
+        let pieces: u64 = 0u64
+        for _ in 0u64..20u64 {
+            pieces = bench_simd_scan_only(long_data).black_box()
+        }
+        let d_simd_scan = (std.perf.now_ns() - ts0) / 20u64
+        let scan_mbs = fmt_f1(long_data.len().to_f64() / (d_simd_scan.to_f64() * 1e-9) / 1e6)
+        out_str("DIAG long_context (262KB, $pieces pieces): 32B AVX2 scan = ${d_simd_scan} ns (${scan_mbs} MB/s)\n")
+        std.sync.Shared.release(move sh_batch_docs)
+        std.sync.Shared.release(move sh_batch_1m)
+        return 0u8
+    }
+
+    // 3. Benchmarks: Session-cached (apples-to-apples with HF word_cache & fastokens ShortPretokenCache)
+    out_str("=== Blood Qwen3-30B Benchmarks (Session-cached encode, apples-to-apples w/ HF & fastokens) ===\n")
+    run_session_bench(tok, "short_prompt   ", short_data, 2000u64, 15u64, 1000u64)
+    run_session_bench(tok, "medium_code    ", med_data, 50u64, 15u64, 20u64)
+    run_session_bench(tok, "long_context   ", long_data, 5u64, 11u64, 5u64)
+    run_session_bench(tok, "multilingual   ", multi_data, 20u64, 15u64, 10u64)
+
+    // batch_64 (1T, Session-cached)
+    let sess_b1 = Session.new()
+    let b1_toks: u64 = 0u64
+    std.sync.Shared.with(sh_batch_docs) { dv =>
+        let slice = dv.view_of()
+        for _ in 0u64..5u64 {
+            let tot: u64 = 0u64
+            for i in 0u64..64u64 {
+                let ids = tok.encode_with_session(slice[i], mut sess_b1)
+                tot += ids.len()
+            }
+            b1_toks = tot.black_box()
+        }
+        let b1_times: Vec<u64> = Vec.with_capacity(11u64)
+        for _ in 0u64..11u64 {
+            let t0 = std.perf.now_ns()
+            for _ in 0u64..5u64 {
+                let tot: u64 = 0u64
+                for i in 0u64..64u64 {
+                    let ids = tok.encode_with_session(slice[i], mut sess_b1)
+                    tot += ids.len()
+                }
+                b1_toks = tot.black_box()
+            }
+            b1_times.push((std.perf.now_ns() - t0) / 5u64)
+        }
+        print_bench_row("batch_64 (1T)  ", batch_bytes, b1_toks, median_u64(mut b1_times))
+    }
+
+    print_bench_row("batch_64 (MT)  ", batch_bytes, bmt_toks, bmt_med)
+    print_bench_row("batch_1mb (MT) ", batch_1m_bytes, b1m_toks, b1m_med)
+
+    // decode_long
+    let _dec_len: u64 = 0u64
+    for _ in 0u64..10u64 {
+        let s = tok.decode(long_truth)
+        _dec_len = s.len().black_box()
+    }
+    let dec_times: Vec<u64> = Vec.with_capacity(15u64)
+    for _ in 0u64..15u64 {
+        let t0 = std.perf.now_ns()
+        for _ in 0u64..20u64 {
+            let s = tok.decode(long_truth)
+            _dec_len = s.len().black_box()
+        }
+        dec_times.push((std.perf.now_ns() - t0) / 20u64)
+    }
+    print_bench_row("decode_long    ", long_data.len(), long_truth.len(), median_u64(mut dec_times))
+
+    // 4. Zero-alloc reusable-buffer encode_with_session_into()
+    out_str("\n=== Blood Qwen3-30B Benchmarks (Session zero-alloc encode_into) ===\n")
+    run_session_reuse_bench(tok, "short_prompt   ", short_data, 2000u64, 15u64, 1000u64)
+    run_session_reuse_bench(tok, "medium_code    ", med_data, 50u64, 15u64, 20u64)
+    run_session_reuse_bench(tok, "long_context   ", long_data, 5u64, 11u64, 5u64)
+    run_session_reuse_bench(tok, "multilingual   ", multi_data, 20u64, 15u64, 10u64)
+
+    // 5. Cold stateless (0 cache, brand-new every call)
+    out_str("\n=== Blood Qwen3-30B Benchmarks (Cold stateless encode, 0 cache) ===\n")
+    run_cold_bench(tok, "short_prompt   ", short_data, 2000u64, 15u64, 1000u64)
+    run_cold_bench(tok, "medium_code    ", med_data, 50u64, 15u64, 20u64)
+    run_cold_bench(tok, "long_context   ", long_data, 5u64, 11u64, 3u64)
+    run_cold_bench(tok, "multilingual   ", multi_data, 20u64, 15u64, 10u64)
+
+    std.sync.Shared.release(move sh_batch_docs)
+    std.sync.Shared.release(move sh_batch_1m)
+    0u8
+}

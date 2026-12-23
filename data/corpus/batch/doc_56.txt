@@ -1,0 +1,59 @@
+<|im_start|>user
+Doc #56 (tag=alpha_0):
+- 1)]
+                {
+                    return Err(format!("inconsistent first difference for {name}"));
+                }
+                first_diff += usize::from(own[0] != target[0]);
+            }
+            if fr != tr || (name == first && ft + tt != 0) {
+                return Err(format!(
+                    "inconsistent reference or request count for {name}"
+                ));
+            }
+            println!(
+                "{tp},{pp},{chunk},{c},{n},{out},{tokens},{first},{name},{},{ft},{fr},{tt},{tr},{first_diff}",
+                c * out
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Hold both the prompt and all continuation tokens fixed. This JSONL file
+/// stays on the benchmark host. Only aggregate agreement leaves the machine.
+pub(super) fn score(
+    engine: &mut PipelineEngine,
+    jobs: &[(usize, usize, usize)],
+    text: &Workload,
+    modes: &[&str],
+    chunk: usize,
+) -> Result<(), String> {
+    for &(c, n, out) in jobs {
+        let (input, labels): (Vec<_>, Vec<_>) = text.samples(c, n, out)?.into_iter().unzip();
+        let mut predictions = std::collections::BTreeMap::new();
+        for &name in modes {
+            set_mode(engine, name, chunk)?;
+            let result = engine.score_fixed_prefixes(&input, &labels)?;
+            if result.output_tokens.len() != c
+                || result.output_tokens.iter().any(|x| x.len() != out)
+            {
+                return Err("wrong number of predictions".into());
+            }
+            predictions.insert(name, result.output_tokens);
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "tp":engine.parallel.tp_size,"chunk":chunk,"prompt":n,"reference":modes[0],
+                "input":input,"labels":labels,"predictions":predictions
+            })
+        );
+    }
+    Ok(())
+}
+
+
+// === benchmarks/rust-tp2-pp2-engine/comparison/roofline/driver.rs ===
+//! Matched throughput runs. One model loa
+<|im_end|>

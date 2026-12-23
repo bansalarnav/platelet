@@ -1,0 +1,56 @@
+<|im_start|>user
+Doc #22 (tag=alpha_1):
+o_string())?;
+                let all_reduce = *lib
+                    .get::<FnNcclAllReduce>(b"ncclAllReduce\0")
+                    .map_err(|e| e.to_string())?;
+                let send = *lib
+                    .get::<FnNcclSend>(b"ncclSend\0")
+                    .map_err(|e| e.to_string())?;
+                let recv = *lib
+                    .get::<FnNcclRecv>(b"ncclRecv\0")
+                    .map_err(|e| e.to_string())?;
+                let group_start = *lib
+                    .get::<FnNcclGroupStart>(b"ncclGroupStart\0")
+                    .map_err(|e| e.to_string())?;
+                let group_end = *lib
+                    .get::<FnNcclGroupEnd>(b"ncclGroupEnd\0")
+                    .map_err(|e| e.to_string())?;
+                let get_error_string = *lib
+                    .get::<FnNcclGetErrorString>(b"ncclGetErrorString\0")
+                    .map_err(|e| e.to_string())?;
+                Ok(NcclLib {
+                    _lib: lib,
+                    comm_init_all,
+                    comm_destroy,
+                    all_reduce,
+                    send,
+                    recv,
+                    group_start,
+                    group_end,
+                    get_error_string,
+                })
+            }
+        });
+        res.as_ref().map_err(|msg| NcclError::LibraryLoad(msg.clone()))
+    }
+
+    fn check(&self, code: c_int) -> Result<(), NcclError> {
+        if code == NCCL_SUCCESS {
+            return Ok(());
+        }
+        // SAFETY: `ncclGetErrorString` returns a static NUL-terminated string.
+        let msg = unsafe {
+            let ptr = (self.get_error_string)(code);
+            if ptr.is_null() {
+                "unknown NCCL error".to_string()
+            } else {
+                CStr::from_ptr(ptr).to_string_lossy().into_owned()
+            }
+        };
+        Err(NcclError::Nccl { code, message: msg })
+    }
+}
+
+/// Begins a NCCL group call (required when issuing mult
+<|im_end|>

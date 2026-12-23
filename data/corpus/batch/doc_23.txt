@@ -1,0 +1,61 @@
+<|im_start|>user
+Doc #23 (tag=alpha_2):
+om a single host thread).
+pub fn group_start() -> Result<(), NcclError> {
+    let lib = NcclLib::load()?;
+    // SAFETY: Standard NCCL group delimiter.
+    lib.check(unsafe { (lib.group_start)() })
+}
+
+/// Ends a NCCL group call and submits all enqueued operations.
+pub fn group_end() -> Result<(), NcclError> {
+    let lib = NcclLib::load()?;
+    // SAFETY: Standard NCCL group delimiter.
+    lib.check(unsafe { (lib.group_end)() })
+}
+
+/// Runs `f` inside a `ncclGroupStart` / `ncclGroupEnd` block.
+pub fn group<F, R>(f: F) -> Result<R, NcclError>
+where
+    F: FnOnce() -> Result<R, NcclError>,
+{
+    group_start()?;
+    let result = f();
+    let end = group_end();
+    match (result, end) {
+        (Ok(val), Ok(())) => Ok(val),
+        (Err(err), _) => Err(err),
+        (Ok(_), Err(err)) => Err(err),
+    }
+}
+
+/// Single-rank NCCL communicator handle.
+///
+/// Created in a group via [`NcclComm::init_all`] on the main thread, then moved
+/// to its dedicated GPU worker thread (`Send`, not `Sync`).
+///
+/// Always synchronize the GPU stream using this communicator before dropping it.
+pub struct NcclComm {
+    lib: &'static NcclLib,
+    raw: NcclCommRaw,
+    rank: usize,
+    world_size: usize,
+    device_id: i32,
+}
+
+// SAFETY: A `ncclComm_t` created via `ncclCommInitAll` on the main thread is
+// designed to be moved to and driven exclusively by its rank's worker thread.
+unsafe impl Send for NcclComm {}
+
+impl NcclComm {
+    /// Initializes a single-process communicator group over `devices` (e.g. `&[0, 1, 2, 3]`).
+    ///
+    /// Note: `ncclCommInitAll` changes the calling thread's current CUDA device,
+    /// so each worker thread should bind its own `CudaContext` after spawning.
+    pub fn init_all(devices: &[i32]) -> Result<Vec<Self>, NcclError> {
+        if devices.is_empty() {
+            return Err(NcclError::InvalidArgs("devices slice must not be empty".into()));
+        }
+        let ndev = c_int::try_from(devices.len())
+    
+<|im_end|>

@@ -1,0 +1,68 @@
+<|im_start|>user
+Doc #24 (tag=alpha_3):
+o many devices".into()))?;
+
+        let lib = NcclLib::load()?;
+        let mut raw_comms = vec![ptr::null_mut(); devices.len()];
+
+        // SAFETY: `raw_comms` and `devices` both have length `ndev`.
+        lib.check(unsafe {
+            (lib.comm_init_all)(raw_comms.as_mut_ptr(), ndev, devices.as_ptr())
+        })?;
+
+        let world_size = devices.len();
+        Ok(raw_comms
+            .into_iter()
+            .zip(devices.iter().copied())
+            .enumerate()
+            .map(|(rank, (raw, device_id))| Self {
+                lib,
+                raw,
+                rank,
+                world_size,
+                device_id,
+            })
+            .collect())
+    }
+
+    pub fn rank(&self) -> usize {
+        self.rank
+    }
+
+    pub fn world_size(&self) -> usize {
+        self.world_size
+    }
+
+    pub fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    /// Enqueues an in-place `ncclAllReduce` on `buf` over `stream`.
+    pub fn all_reduce_inplace<T: NcclDtype>(
+        &mut self,
+        buf: &mut DeviceBuffer<T>,
+        op: NcclRedOp,
+        stream: &CudaStream,
+    ) -> Result<(), NcclError> {
+        let ptr = buf.cu_deviceptr();
+        // SAFETY: `buf` is valid for `buf.len()` elements of `T`; NCCL supports in-place all-reduce.
+        unsafe { self.all_reduce_raw::<T>(ptr, ptr, buf.len(), op, stream) }
+    }
+
+    /// Enqueues an out-of-place `ncclAllReduce` from `send` into `recv` over `stream`.
+    pub fn all_reduce<T: NcclDtype>(
+        &mut self,
+        send: &DeviceBuffer<T>,
+        recv: &mut DeviceBuffer<T>,
+        op: NcclRedOp,
+        stream: &CudaStream,
+    ) -> Result<(), NcclError> {
+        if send.len() != recv.len() {
+            return Err(NcclError::InvalidArgs(format!(
+                "all_reduce buffer length mismatch: send={} recv={}",
+                send.len(),
+                recv.len()
+            )));
+        }
+        // SAFETY: Buffer lengths and eleme
+<|im_end|>

@@ -1,0 +1,59 @@
+<|im_start|>user
+Doc #38 (tag=alpha_3):
+CublasError> {
+    c_int::try_from(value)
+        .map_err(|_| CublasError::InvalidArgs(format!("{name}={value} overflows c_int")))
+}
+
+/// Per-GPU cuBLAS handle bound to one `CudaContext`.
+///
+/// Owned exclusively by one worker thread (`Send`, not `Sync`); `&mut self`
+/// methods serialize stream binding and kernel launches on the handle.
+pub struct CublasHandle {
+    lib: &'static CublasLib,
+    ctx: Arc<CudaContext>,
+    raw: CublasHandleRaw,
+    last_stream: CudaStreamRaw,
+}
+
+// SAFETY: A `cublasHandle_t` may be moved between threads as long as it is not
+// used concurrently from multiple threads (enforced by `!Sync` + `&mut self`).
+unsafe impl Send for CublasHandle {}
+
+impl CublasHandle {
+    /// Creates a new cuBLAS handle on `ctx`.
+    pub fn new(ctx: &Arc<CudaContext>) -> Result<Self, CublasError> {
+        let lib = CublasLib::load()?;
+        ctx.bind_to_thread()?;
+
+        let mut raw: CublasHandleRaw = ptr::null_mut();
+        // SAFETY: `ctx` is bound to this thread and `raw` is a valid out-pointer.
+        check_status(unsafe { (lib.create)(&mut raw) })?;
+
+        Ok(Self {
+            lib,
+            ctx: Arc::clone(ctx),
+            raw,
+            last_stream: ptr::null_mut(),
+        })
+    }
+
+    pub fn context(&self) -> &Arc<CudaContext> {
+        &self.ctx
+    }
+
+    /// Associates `stream` with this handle (cached to avoid redundant FFI calls).
+    pub fn set_stream(&mut self, stream: &CudaStream) -> Result<(), CublasError> {
+        let raw_stream = stream.cu_stream() as CudaStreamRaw;
+        if raw_stream != self.last_stream {
+            self.ctx.bind_to_thread()?;
+            // SAFETY: `self.raw` and `raw_stream` belong to `self.ctx`.
+            check_status(unsafe { (self.lib.set_stream)(self.raw, raw_stream) })?;
+            self.last_stream = raw_stream;
+        }
+        Ok(())
+    }
+
+    /// Computes row-major `Y[m, n] = X[m, k] @ W[n, k]^T` with FP32 accumulation.
+    pub fn linea
+<|im_end|>

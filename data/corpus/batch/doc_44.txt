@@ -1,0 +1,57 @@
+<|im_start|>user
+Doc #44 (tag=alpha_2):
+f load == "uniform" {
+                16
+            } else if i % 4 == 3 {
+                32
+            } else {
+                4
+            };
+            let due = if load == "staggered" {
+                Duration::from_millis((i / 8 * 220) as u64)
+            } else {
+                Duration::ZERO
+            };
+            let p = (0..len)
+                .map(|t| 1000 + ((i * 131 + t * 17) % 30000) as u32)
+                .collect::<Vec<_>>();
+            jobs.push((p, limit, due));
+        }
+        if check && load == "uniform" {
+            continue;
+        }
+        for rep in 0..if check { 1 } else { 3 } {
+            let mut results = vec![];
+            for refill in order {
+                let (tx, rx) = mpsc::channel();
+                let mut readers = vec![];
+                let mut queue = vec![];
+                for (p, limit, due) in &jobs {
+                    let (reply, read) = mpsc::channel();
+                    queue.push((
+                        *due,
+                        Request {
+                            prompt: p.clone(),
+                            limit: *limit,
+                            stop_on_eos: false,
+                            reply,
+                        },
+                    ));
+                    readers.push(read);
+                }
+                let t = Instant::now();
+                let mut iter = queue.into_iter().peekable();
+                while iter.peek().is_some_and(|j| j.0.is_zero()) {
+                    tx.send(iter.next().unwrap().1).unwrap();
+                }
+                let producer = thread::spawn(move || {
+                    for (due, j) in iter {
+                        thread::sleep(due.saturating_sub(t.elapsed()));
+                        if tx.send(j).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let stats = if check && !refill {
+              
+<|im_end|>

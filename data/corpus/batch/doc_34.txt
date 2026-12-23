@@ -1,0 +1,75 @@
+<|im_start|>user
+Doc #34 (tag=alpha_6):
+f32, cos as f32);
+
+        let (mut slice, base) = if head < n_q {
+            (q, (token * n_q + head) * hd)
+        } else {
+            let kh = head - n_q;
+            (k, (token * n_kv + kh) * hd)
+        };
+
+        let lo_idx = base + pair;
+        let hi_idx = lo_idx + half;
+        if hi_idx >= slice.len() {
+            return;
+        }
+
+        // SAFETY: Each (blockIdx.x, blockIdx.y, threadIdx.x) uniquely owns one pair
+        unsafe {
+            let lo = *slice.get_unchecked_mut(lo_idx);
+            let hi = *slice.get_unchecked_mut(hi_idx);
+            let (new_lo, new_hi) = rope_neox_pair(lo, hi, cos, sin);
+            *slice.get_unchecked_mut(lo_idx) = new_lo;
+            *slice.get_unchecked_mut(hi_idx) = new_hi;
+        }
+    }
+}
+
+
+// === src/kernels/swiglu.rs ===
+use cuda_device::cuda_module;
+
+#[cuda_module]
+pub mod gpu {
+    use cuda_device::{DisjointSlice, kernel, launch_bounds, launch_contract, thread};
+
+    use crate::{dtype::FloatElem, kernels::device_ops::swiglu::swiglu_elem};
+
+    #[kernel]
+    #[launch_bounds(1024)]
+    #[launch_contract(
+        domain = 1,
+        dynamic_shared = 0,
+        requires = (intermediate_dim > 0, gate_up.len() >= out.len() * 2),
+    )]
+    pub fn swiglu<T: FloatElem>(gate_up: &[T], mut out: DisjointSlice<T>, intermediate_dim: u32) {
+        let d = intermediate_dim as usize;
+        if d == 0 {
+            return;
+        }
+
+        let idx = thread::index_1d();
+        let i = idx.get();
+        if let Some(out_elem) = out.get_mut(idx) {
+            let token = i / d;
+            let col = i % d;
+            let row_base = token * (2 * d);
+            if let (Some(&gate), Some(&up)) =
+                (gate_up.get(row_base + col), gate_up.get(row_base + d + col))
+            {
+                *out_elem = swiglu_elem(gate, up);
+            }
+        }
+    }
+}
+
+
+// === src/lib.rs ===
+#![feature(f16)]
+
+pub mod distributed;
+pub mod dtype;
+pub mod kernels;
+pub mod
+<|im_end|>

@@ -1,0 +1,43 @@
+<|im_start|>user
+Doc #5 (tag=alpha_5):
+tion.
+
+The existing benchmark campaign pins checkpoint revision
+`9216db5781bf21249d130ec9da846c4624c16137`. Reuse that revision for matched
+comparisons unless deliberately establishing a new baseline.
+
+## Available machine
+
+Read-only inspection on 2026-11-13 established:
+
+- Host: SSH alias `bly`, `bly.cs.illinois.edu`.
+- CPU: Intel Core i9-10900X, 10 cores / 20 threads.
+- RAM: nominal 128 GB. Available RAM varies because the machine is shared.
+- GPUs: four RTX A4500s, each reporting 20,470 MiB VRAM, compute capability 8.6,
+  and a 200 W power limit.
+- Topology: GPUs 0/1 are an NVLink pair; GPUs 2/3 are another NVLink pair.
+  Cross-pair communication uses PCIe. Every pair supports peer reads and writes.
+  All-to-all P2P capability does not mean an all-to-all NVLink fabric.
+- Platform: ASUS WS X299 SAGE, one NUMA node, RHEL 9.9.
+- Storage: approximately 2 TB NVMe and 4 TB SATA HDD. At inspection, NVMe-backed
+  `/srv` had only about 12 GB free; HDD-backed `/srv/local` had about 2.6 TB free.
+
+The initial inspection found driver 595.71.05 and CUDA compatibility 13.2, but no
+toolkit or Rust compiler on the noninteractive PATH. Subsequent benchmark work
+created tool environments; consult the retained setup logs and recheck current
+availability rather than treating either observation as permanent. Driver CUDA
+compatibility alone does not establish toolkit availability.
+
+Use storage explicitly allocated to the author's account. The benchmark README
+records cleanup of an earlier location inside another user's directory. Do not
+reuse that location or infer authorization from writable permissions. Recheck
+free space before downloading weights or producing converted copies.
+
+## Architecture direction
+
+### Parallelism is reusable infrastructure
+
+Implement generic TP and PP building blocks. A topology configuration assigns
+devices to groups and layers to stages. The model supplies the rules that make
+its tensors and operations part
+<|im_end|>

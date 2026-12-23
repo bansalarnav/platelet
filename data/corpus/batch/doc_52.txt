@@ -1,0 +1,45 @@
+<|im_start|>user
+Doc #52 (tag=alpha_3):
+e = if mode == "tp4-decode" || mode == "tp4-only" {
+            64
+        } else if tp == 2 {
+            256
+        } else {
+            512
+        };
+        // A smaller GEMM can round differently. Compare four microbatches
+        // with the exact same shapes executed sequentially as a control.
+        let four_reference = if schedules.contains(&"dual_pp") {
+            primary.set_balance_prefill(false);
+            primary.set_pipeline_schedule(2, true)?;
+            let (left, right) = batch.split_at(point / 2);
+            let mut tokens = burst(&mut primary, left, output)?;
+            tokens.extend(burst(&mut primary, right, output)?);
+            Some(tokens)
+        } else {
+            None
+        };
+        let mut reference = None;
+        let mut serial = None;
+        for trial in 0..=reps {
+            let n = if trial == 0 { output.min(4) } else { output };
+            for &name in &schedules {
+                let two = name.starts_with("dual");
+                let slots = if tp == 4 || name == "dual" { 1 } else { 2 };
+                let rows = if name.ends_with("tiles") { tile } else { 0 };
+                primary.set_balance_prefill(name == "balanced");
+                primary.set_pipeline_schedule(slots, name != "original" || !lanes)?;
+                primary.set_projection_tiles(ProjectionTiles {
+                    rows,
+                    overlap: name == "overlap_tiles",
+                    decode_only: mode == "tp4-only",
+                })?;
+                let start = Instant::now();
+                let out = if two {
+                    let secondary = secondary.as_mut().unwrap();
+                    let (left, right) = batch.split_at(point / 2);
+                    let (a, b) = primary.generate_concurrent(secondary, left, right, n)?;
+                    let mut tokens = a.output_tokens;
+                    tokens.extend(b.output_tokens);
+                    if tokens.len() != poi
+<|im_end|>

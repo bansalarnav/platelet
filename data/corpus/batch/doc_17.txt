@@ -1,0 +1,70 @@
+<|im_start|>user
+Doc #17 (tag=alpha_3):
+ u32, block_size, 0))?;
+    mod_rms.rmsnorm::<T>(
+        stream,
+        &launch,
+        &x_dev,
+        &w_dev,
+        &mut out_dev,
+        hidden_dim as u32,
+        eps,
+    )?;
+
+    let got = out_dev.to_host_vec(stream)?;
+    check_err(
+        &format!("rmsnorm<{tag}> [{label}]"),
+        max_abs_err(&got, &want),
+        tol,
+    )
+}
+
+fn test_gqa_attention<T: FloatElem>(
+    tag: &str,
+    label: &str,
+    n_q_tokens: usize,
+    past_len: usize,
+    tol: f32,
+    stream: &Arc<cuda_core::CudaStream>,
+    mod_attn: &attention::gpu::LoadedModule,
+) -> Result<(), Box<dyn Error>> {
+    let n_q_heads = 16usize;
+    let n_kv_heads = 2usize;
+    let head_dim = 128usize;
+    let seq_len = past_len + n_q_tokens;
+    let scale = 1.0 / (head_dim as f32).sqrt();
+    let group_size = n_q_heads / n_kv_heads;
+
+    let q_in = to_elem_vec::<T>(&pseudo_rand(
+        10 + seq_len as u64,
+        n_q_tokens * n_q_heads * head_dim,
+    ));
+    let k_in = to_elem_vec::<T>(&pseudo_rand(
+        20 + seq_len as u64,
+        seq_len * n_kv_heads * head_dim,
+    ));
+    let v_in = to_elem_vec::<T>(&pseudo_rand(
+        30 + seq_len as u64,
+        seq_len * n_kv_heads * head_dim,
+    ));
+
+    let mut want = vec![0.0f32; n_q_tokens * n_q_heads * head_dim];
+    for t in 0..n_q_tokens {
+        let active_len = past_len + t + 1;
+        for qh in 0..n_q_heads {
+            let kvh = qh / group_size;
+            let q_base = (t * n_q_heads + qh) * head_dim;
+
+            let mut scores = vec![0.0f32; active_len];
+            let mut max_s = f32::NEG_INFINITY;
+            for s in 0..active_len {
+                let kv_base = (s * n_kv_heads + kvh) * head_dim;
+                let mut dot = 0.0f32;
+                for d in 0..head_dim {
+                    dot += q_in[q_base + d].to_f32() * k_in[kv_base + d].to_f32();
+                }
+                let sc = dot * scale;
+                scores[s] = sc;
+                if sc > max_s {
+    
+<|im_end|>

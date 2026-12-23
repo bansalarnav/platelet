@@ -1,0 +1,66 @@
+<|im_start|>user
+Doc #39 (tag=alpha_4):
+tream: &CudaStream,
+        x: &DeviceBuffer<T>,
+        w: &DeviceBuffer<T>,
+        y: &mut DeviceBuffer<T>,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> Result<(), CublasError> {
+        self.linear_scaled(stream, x, w, y, m, n, k, 1.0, 0.0)
+    }
+
+    /// Computes row-major `Y[m, n] += X[m, k] @ W[n, k]^T` with FP32 accumulation.
+    pub fn linear_accum<T: CublasDtype>(
+        &mut self,
+        stream: &CudaStream,
+        x: &DeviceBuffer<T>,
+        w: &DeviceBuffer<T>,
+        y: &mut DeviceBuffer<T>,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> Result<(), CublasError> {
+        self.linear_scaled(stream, x, w, y, m, n, k, 1.0, 1.0)
+    }
+
+    /// Computes row-major `Y[m, n] = alpha * (X[m, k] @ W[n, k]^T) + beta * Y[m, n]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_scaled<T: CublasDtype>(
+        &mut self,
+        stream: &CudaStream,
+        x: &DeviceBuffer<T>,
+        w: &DeviceBuffer<T>,
+        y: &mut DeviceBuffer<T>,
+        m: usize,
+        n: usize,
+        k: usize,
+        alpha: f32,
+        beta: f32,
+    ) -> Result<(), CublasError> {
+        let need_x = m
+            .checked_mul(k)
+            .ok_or_else(|| CublasError::InvalidArgs("m * k overflow".into()))?;
+        let need_w = n
+            .checked_mul(k)
+            .ok_or_else(|| CublasError::InvalidArgs("n * k overflow".into()))?;
+        let need_y = m
+            .checked_mul(n)
+            .ok_or_else(|| CublasError::InvalidArgs("m * n overflow".into()))?;
+
+        if x.len() < need_x {
+            return Err(CublasError::InvalidArgs(format!(
+                "x.len()={} < m*k={need_x}",
+                x.len()
+            )));
+        }
+        if w.len() < need_w {
+            return Err(CublasError::InvalidArgs(format!(
+                "w.len()={} < n*k={need_w}",
+                w.len()
+            )));
+        }
+        if y.len() < need_y {
+            return Err(CublasE
+<|im_end|>

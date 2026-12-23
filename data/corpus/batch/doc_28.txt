@@ -1,0 +1,89 @@
+<|im_start|>user
+Doc #28 (tag=alpha_0):
+) -> f32;
+    fn from_f32(value: f32) -> Self;
+}
+
+impl FloatElem for Bf16 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        Bf16::to_f32(self)
+    }
+
+    #[inline(always)]
+    fn from_f32(value: f32) -> Self {
+        Bf16::from_f32(value)
+    }
+}
+
+impl FloatElem for F16 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        F16::to_f32(self)
+    }
+
+    #[inline(always)]
+    fn from_f32(value: f32) -> Self {
+        F16::from_f32(value)
+    }
+}
+
+impl FloatElem for f32 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        self
+    }
+
+    #[inline(always)]
+    fn from_f32(value: f32) -> Self {
+        value
+    }
+}
+
+
+// === src/kernels/attention.rs ===
+use cuda_device::cuda_module;
+
+#[cuda_module]
+#[allow(clippy::too_many_arguments)]
+pub mod gpu {
+
+    use cuda_device::{
+        kernel, launch_bounds, launch_contract, thread, warp, DisjointSlice, SharedArray,
+    };
+
+    use crate::dtype::FloatElem;
+
+    fn warp_reduce_sum(mut val: f32) -> f32 {
+        val += warp::shuffle_xor_f32(val, 16);
+        val += warp::shuffle_xor_f32(val, 8);
+        val += warp::shuffle_xor_f32(val, 4);
+        val += warp::shuffle_xor_f32(val, 2);
+        val += warp::shuffle_xor_f32(val, 1);
+        val
+    }
+
+    #[kernel]
+    #[launch_bounds(1024)]
+    #[launch_contract(
+        domain = 2,
+        dynamic_shared = 0,
+        requires = (
+            n_kv_heads > 0,
+            head_dim > 0,
+            q.len() >= n_q_tokens * n_q_heads * head_dim,
+            out.len() >= n_q_tokens * n_q_heads * head_dim,
+            k_cache.len() >= (past_len + n_q_tokens) * n_kv_heads * head_dim,
+            v_cache.len() >= (past_len + n_q_tokens) * n_kv_heads * head_dim,
+        ),
+    )]
+    pub fn gqa_attention<T: FloatElem>(
+        q: &[T],
+        k_cache: &[T],
+        v_cache: &[T],
+        mut out: DisjointSlice<T, thread::Index2D<1>>,
+        n_q_heads: u32,
+        n_kv_heads: u32,
+        head_dim: u32,
+        n
+<|im_end|>

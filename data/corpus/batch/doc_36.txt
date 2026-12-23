@@ -1,0 +1,63 @@
+<|im_start|>user
+Doc #36 (tag=alpha_1):
+        Self::LibraryLoad(msg) => write!(f, "failed to load libcublas: {msg}"),
+            Self::Driver(err) => write!(f, "CUDA driver error in cuBLAS wrapper: {err}"),
+            Self::Status(code) => {
+                write!(f, "cuBLAS error {} ({})", cublas_status_name(*code), code)
+            }
+            Self::InvalidArgs(msg) => write!(f, "invalid cuBLAS arguments: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CublasError {}
+
+impl From<DriverError> for CublasError {
+    fn from(err: DriverError) -> Self {
+        Self::Driver(err)
+    }
+}
+
+fn cublas_status_name(code: c_int) -> &'static str {
+    match code {
+        0 => "CUBLAS_STATUS_SUCCESS",
+        1 => "CUBLAS_STATUS_NOT_INITIALIZED",
+        3 => "CUBLAS_STATUS_ALLOC_FAILED",
+        7 => "CUBLAS_STATUS_INVALID_VALUE",
+        8 => "CUBLAS_STATUS_ARCH_MISMATCH",
+        11 => "CUBLAS_STATUS_MAPPING_ERROR",
+        13 => "CUBLAS_STATUS_EXECUTION_FAILED",
+        14 => "CUBLAS_STATUS_INTERNAL_ERROR",
+        15 => "CUBLAS_STATUS_NOT_SUPPORTED",
+        16 => "CUBLAS_STATUS_LICENSE_ERROR",
+        _ => "CUBLAS_STATUS_UNKNOWN",
+    }
+}
+
+fn check_status(status: c_int) -> Result<(), CublasError> {
+    if status == CUBLAS_STATUS_SUCCESS {
+        Ok(())
+    } else {
+        Err(CublasError::Status(status))
+    }
+}
+
+type CublasHandleRaw = *mut c_void;
+type CudaStreamRaw = *mut c_void;
+
+type FnCublasCreate = unsafe extern "C" fn(*mut CublasHandleRaw) -> c_int;
+type FnCublasDestroy = unsafe extern "C" fn(CublasHandleRaw) -> c_int;
+type FnCublasSetStream = unsafe extern "C" fn(CublasHandleRaw, CudaStreamRaw) -> c_int;
+type FnCublasGemmEx = unsafe extern "C" fn(
+    CublasHandleRaw, // handle
+    c_int,           // transa
+    c_int,           // transb
+    c_int,           // m
+    c_int,           // n
+    c_int,           // k
+    *const c_void,   // alpha
+    *const c_void,   // A
+    c_int,           // Atype
+    c_int,           // lda
+    *const 
+<|im_end|>

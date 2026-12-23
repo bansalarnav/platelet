@@ -1,0 +1,58 @@
+<|im_start|>user
+Doc #13 (tag=alpha_6):
+t assumptions should not dictate this project's hardware needs.
+- [Mooncake](https://github.com/kvcache-ai/Mooncake): explicit state placement,
+  lifecycle, and transfer costs. Start with local state management; distributed
+  cache infrastructure is a later need.
+- [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe): a candidate
+  Rust component for DeepSeek prompt and output protocol handling later.
+
+Study and reuse appropriate components with their license obligations. The goal
+is a comprehensible Rust/CUDA engine that improves through evidence, with useful
+multi-GPU 32B inference as its first substantial result.
+
+
+// === src/bin/test_kernels.rs ===
+//! Standalone GPU vs CPU-FP32 verification binary for `chug`'s kernels.
+//!
+//! Run on `bly` with:
+//!   ./scripts/bly.sh test-kernels
+
+use std::error::Error;
+use std::sync::Arc;
+
+use cuda_core::{CudaContext, DeviceBuffer, LaunchConfig1D, LaunchConfig2D};
+
+use chug::dtype::{Bf16, FloatElem};
+use chug::kernels::{attention, elemwise, load_module, rmsnorm, rope, swiglu};
+
+fn pseudo_rand(seed: u64, n: usize) -> Vec<f32> {
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    (0..n)
+        .map(|_| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let x = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+            let unit = ((x >> 40) as f32) / ((1u32 << 24) as f32);
+            unit * 2.0 - 1.0
+        })
+        .collect()
+}
+
+fn to_elem_vec<T: FloatElem>(xs: &[f32]) -> Vec<T> {
+    xs.iter().copied().map(T::from_f32).collect()
+}
+
+fn max_abs_err<T: FloatElem>(got: &[T], want: &[f32]) -> f32 {
+    assert_eq!(got.len(), want.len());
+    got.iter()
+        .zip(want.iter())
+        .map(|(g, &w)| (g.to_f32() - w).abs())
+        .fold(0.0f32, f32::max)
+}
+
+fn check_err(name: &str, err: f32, tol: f32) -> Result<(), Box<dyn Error>> {
+    if err.is_nan() || err > tol {
+        return Err(forma
+<|im_end|>

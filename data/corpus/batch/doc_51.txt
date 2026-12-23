@@ -1,0 +1,56 @@
+<|im_start|>user
+Doc #51 (tag=alpha_2):
+max = *points.iter().max().ok_or("no points")?;
+    if mode == "order" {
+        if points.len() != 1 || max == 0 || max % 2 != 0 || output == 0 || reps == 0 {
+            return Err(
+                "order requires one positive, even count and positive output and reps".into(),
+            );
+        }
+        return order_test(Path::new(model), max, output, reps);
+    }
+    let mixed = mode == "mixed";
+    let lanes = mixed || mode == "pp";
+    let prefill = mode == "tp2" || mode == "tp4";
+    if (!lanes && !prefill && mode != "tp4-decode" && mode != "tp4-only")
+        || output == 0
+        || reps == 0
+        || points.iter().any(|&c| c == 0 || (lanes && c % 2 != 0))
+    {
+        return Err("invalid mode or sizes (use even lane counts)".into());
+    }
+    let tp = if mode.starts_with("tp4") { 4 } else { 2 };
+    let topology = ParallelConfig::new(tp, 4 / tp, vec![0, 1, 2, 3])?;
+    let cap = if prefill { 1 } else { max };
+    let length = if prefill {
+        max
+    } else if mixed {
+        512
+    } else {
+        128
+    };
+    let mut primary = PipelineEngine::load(Path::new(model), topology, cap, length + output, 1024)?;
+    let mut secondary = if lanes {
+        Some(primary.fork_lane(cap / 2, length + output)?)
+    } else {
+        None
+    };
+    println!("mode,point,output,trial,schedule,seconds,tokens_per_s,mismatches_vs_baseline");
+    for point in points {
+        let batch = if prefill {
+            prompts(1, point, point)
+        } else {
+            prompts(point, 128, length)
+        };
+        let units = if prefill { point } else { output * point };
+        let mut schedules = if lanes {
+            vec!["original", "split", "dual", "dual_pp"]
+        } else {
+            vec!["original", "serial_tiles", "overlap_tiles"]
+        };
+        if mixed {
+            schedules.push("balanced");
+        }
+        if std::env::var("CHUG_LANE_TRACE").as_deref() == Ok("1") && lanes {
+            sche
+<|im_end|>

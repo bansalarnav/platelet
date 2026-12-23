@@ -1,0 +1,36 @@
+<|im_start|>user
+Doc #11 (tag=alpha_4):
+B` (~35B core / ~3.8B
+active, plus ~20.5B Per-Layer N-gram Embedding and ~2B MTP) as concrete smaller
+MoE targets before attempting GLM-5.3-Flash or DeepSeek V4.1 Flash.
+
+`thinkingmachines/Inkling-2-Mini` fits on `bly` and exercises:
+
+- Sparse MoE routing, grouped expert execution, and expert placement (8 of 128
+  routed experts per layer).
+- Looped transformer execution (24 physical layers — 6 prelude, 12 loop-core
+  layers executed 3×, 6 coda — producing 48 logical layers where each loop pass
+  maintains its own KV cache and gated messages), decoupling logical cache
+  slots from physical weight layers and constraining PP stage splits around the
+  loop core.
+- Hybrid local (sliding-window) and global attention cache management.
+- Mixed-precision weight formats (native NVFP4 on layers 0–19 and experts,
+  MXFP8 on layers 20–23, BF16/FP32 attention, routers, loop controllers, and LM
+  head). Because `bly`'s A4500s (`sm_86`) lack native FP4/FP8 Tensor Cores,
+  running native quantized weights there requires software dequantization into
+  BF16/FP16 compute kernels (or a BF16 checkpoint where available).
+- Text-only decoding first; vision encoder inputs and the bundled `DSpark`
+  draft speculator follow once text inference matches reference outputs.
+
+`Qwen/Qwen4-35B-A3B` exercises a complementary set of boundaries:
+
+- Hybrid 3:1 linear/sparse attention across 40 layers (30 Gated DeltaNet layers
+  with fixed-size recurrent state, 32 V / 16 QK heads of dim 128; 10 Qwen Sparse
+  Attention layers with 16 Q / 2 KV heads of dim 256, partial RoPE dim 64, and
+  an MQA block indexer). Note that 2 KV heads forces KV-head replication under
+  TP4 (whereas TP2 / PP2 divides evenly).
+- Sparse MoE with 256 routed experts (top-8) plus 1 shared expert.
+- Per-Layer N-gram Embedding (PLE / Engram, ~20.5B): full BF16 weights + PLE
+  (~114 GB) exceed `bly`'s 80 GB VRAM, making host-RAM/SSD table lookup or
+  weight quantization a concrete requ
+<|im_end|>

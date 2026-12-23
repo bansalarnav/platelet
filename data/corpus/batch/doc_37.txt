@@ -1,0 +1,60 @@
+<|im_start|>user
+Doc #37 (tag=alpha_2):
+  c_int,           // ldb
+    *const c_void,   // beta
+    *mut c_void,     // C
+    c_int,           // Ctype
+    c_int,           // ldc
+    c_int,           // computeType
+    c_int,           // algo
+) -> c_int;
+
+struct CublasLib {
+    _lib: Library,
+    create: FnCublasCreate,
+    destroy: FnCublasDestroy,
+    set_stream: FnCublasSetStream,
+    gemm_ex: FnCublasGemmEx,
+}
+
+// SAFETY: Function pointers loaded from a `'static` `Library` are thread-safe to read/call.
+unsafe impl Send for CublasLib {}
+unsafe impl Sync for CublasLib {}
+
+impl CublasLib {
+    fn load() -> Result<&'static Self, CublasError> {
+        static LIB: OnceLock<Result<CublasLib, String>> = OnceLock::new();
+        let res = LIB.get_or_init(|| {
+            // SAFETY: Loading NVIDIA's `libcublas` shared object with standard C ABI symbols.
+            unsafe {
+                let lib = Library::new("libcublas.so.13")
+                    .or_else(|_| Library::new("libcublas.so"))
+                    .map_err(|e| e.to_string())?;
+                let create = *lib
+                    .get::<FnCublasCreate>(b"cublasCreate_v2\0")
+                    .map_err(|e| e.to_string())?;
+                let destroy = *lib
+                    .get::<FnCublasDestroy>(b"cublasDestroy_v2\0")
+                    .map_err(|e| e.to_string())?;
+                let set_stream = *lib
+                    .get::<FnCublasSetStream>(b"cublasSetStream_v2\0")
+                    .map_err(|e| e.to_string())?;
+                let gemm_ex = *lib
+                    .get::<FnCublasGemmEx>(b"cublasGemmEx\0")
+                    .map_err(|e| e.to_string())?;
+                Ok(CublasLib {
+                    _lib: lib,
+                    create,
+                    destroy,
+                    set_stream,
+                    gemm_ex,
+                })
+            }
+        });
+        res.as_ref()
+            .map_err(|msg| CublasError::LibraryLoad(msg.clone()))
+    }
+}
+
+fn to_c_
+<|im_end|>

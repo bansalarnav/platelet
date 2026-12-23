@@ -1,0 +1,62 @@
+<|im_start|>user
+Doc #26 (tag=alpha_5):
+Error> {
+        if count == 0 {
+            return Ok(());
+        }
+        if peer >= self.world_size {
+            return Err(NcclError::InvalidArgs(format!(
+                "peer rank {peer} out of range for world_size {}",
+                self.world_size
+            )));
+        }
+        stream.context().bind_to_thread()?;
+        // SAFETY: Caller guarantees device pointer validity and matching peer recv.
+        self.lib.check(unsafe {
+            (self.lib.send)(
+                send_ptr as *const c_void,
+                count,
+                T::NCCL_DATA_TYPE,
+                peer as c_int,
+                self.raw,
+                stream.cu_stream() as CudaStreamRaw,
+            )
+        })
+    }
+
+    /// Enqueues a point-to-point `ncclRecv` from `peer` rank on `stream`.
+    pub fn recv<T: NcclDtype>(
+        &mut self,
+        buf: &mut DeviceBuffer<T>,
+        peer: usize,
+        stream: &CudaStream,
+    ) -> Result<(), NcclError> {
+        // SAFETY: `buf` is valid for `buf.len()` elements of `T`.
+        unsafe { self.recv_raw::<T>(buf.cu_deviceptr(), buf.len(), peer, stream) }
+    }
+
+    /// Raw-pointer `ncclRecv`.
+    ///
+    /// # Safety
+    /// `recv_ptr` must be a valid device pointer on this rank's GPU with at least
+    /// `count` elements of `T`, and `peer` must call a matching `send`.
+    pub unsafe fn recv_raw<T: NcclDtype>(
+        &mut self,
+        recv_ptr: u64,
+        count: usize,
+        peer: usize,
+        stream: &CudaStream,
+    ) -> Result<(), NcclError> {
+        if count == 0 {
+            return Ok(());
+        }
+        if peer >= self.world_size {
+            return Err(NcclError::InvalidArgs(format!(
+                "peer rank {peer} out of range for world_size {}",
+                self.world_size
+            )));
+        }
+        stream.context().bind_to_thread()?;
+        // SAFETY: Caller guarantees device pointer validity and matching peer send.
+        self.lib.ch
+<|im_end|>

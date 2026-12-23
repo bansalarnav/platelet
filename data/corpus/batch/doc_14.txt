@@ -1,0 +1,67 @@
+<|im_start|>user
+Doc #14 (tag=alpha_0):
+ol {tol:.6e})").into());
+    }
+    println!("  [PASS] {name:<36} max_abs_err = {err:.6e} (tol {tol:.1e})");
+    Ok(())
+}
+
+fn test_add_inplace<T: FloatElem>(
+    tag: &str,
+    tol: f32,
+    stream: &Arc<cuda_core::CudaStream>,
+    mod_elem: &elemwise::gpu::LoadedModule,
+) -> Result<(), Box<dyn Error>> {
+    let n = 5120 * 3;
+    let dst_in = to_elem_vec::<T>(&pseudo_rand(1, n));
+    let src_in = to_elem_vec::<T>(&pseudo_rand(2, n));
+    let want: Vec<f32> = dst_in
+        .iter()
+        .zip(src_in.iter())
+        .map(|(a, b)| a.to_f32() + b.to_f32())
+        .collect();
+
+    let mut dst_dev = DeviceBuffer::from_host(stream, &dst_in)?;
+    let src_dev = DeviceBuffer::from_host(stream, &src_in)?;
+
+    let launch =
+        mod_elem.prepare_add_inplace::<T>(LaunchConfig1D::new((n as u32).div_ceil(256), 256, 0))?;
+    mod_elem.add_inplace::<T>(stream, &launch, &mut dst_dev, &src_dev)?;
+
+    let got = dst_dev.to_host_vec(stream)?;
+    check_err(
+        &format!("add_inplace<{tag}>"),
+        max_abs_err(&got, &want),
+        tol,
+    )
+}
+
+fn test_swiglu<T: FloatElem>(
+    tag: &str,
+    tol: f32,
+    stream: &Arc<cuda_core::CudaStream>,
+    mod_swiglu: &swiglu::gpu::LoadedModule,
+) -> Result<(), Box<dyn Error>> {
+    let n_tokens = 4usize;
+    let d = 256usize;
+    let gate_up_in = to_elem_vec::<T>(&pseudo_rand(3, n_tokens * 2 * d));
+
+    let mut want = vec![0.0f32; n_tokens * d];
+    for t in 0..n_tokens {
+        for c in 0..d {
+            let g = gate_up_in[t * 2 * d + c].to_f32();
+            let u = gate_up_in[t * 2 * d + d + c].to_f32();
+            want[t * d + c] = (g / (1.0 + (-g).exp())) * u;
+        }
+    }
+
+    let gate_up_dev = DeviceBuffer::from_host(stream, &gate_up_in)?;
+    let mut out_dev = DeviceBuffer::<T>::zeroed(stream, n_tokens * d)?;
+
+    let launch = mod_swiglu.prepare_swiglu::<T>(LaunchConfig1D::new(
+        ((n_tokens * d) as u32).div_ceil(256),
+        256,
+        0,
+    ))?;
+    mod_swigl
+<|im_end|>

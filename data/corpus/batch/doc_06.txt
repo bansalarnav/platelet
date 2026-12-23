@@ -1,0 +1,42 @@
+<|im_start|>user
+Doc #6 (tag=alpha_6):
+gh the same machinery:
+
+- TP4 / PP1: one tensor-parallel group spanning all GPUs.
+- TP2 / PP2: stage 0 on GPUs 0/1, stage 1 on GPUs 2/3, with TP inside each pair.
+
+For TP2 / PP2, frequent TP reductions stay within the NVLink pairs. Pipeline
+transfers cross PCIe. This layout is an explicit deployment choice, not a
+special-case model implementation. PP also needs scheduling to overlap useful
+work; it does not automatically accelerate one autoregressive request.
+
+Use reusable operations such as column-parallel linear layers, row-parallel
+linear layers, head-partitioned attention, and vocabulary-parallel embeddings
+and output projections. Keep transport and collectives behind a communication
+interface, initially backed by NCCL where appropriate.
+
+Make stage boundaries explicit: hidden states, residual state where required,
+and necessary metadata. Define whether transferred tensors are replicated or
+sharded. Preserve collective ordering and stream dependencies across workers.
+
+### Model adapters compose those operations
+
+A model implementation owns configuration interpretation, checkpoint mapping,
+layer construction, forward execution, and its partitioning constraints. It
+should reuse parallel layers and communication rather than implementing its own
+distributed runtime.
+
+Separate these responsibilities:
+
+- Model execution and model-specific weight loading.
+- Device buffers, GPU operations, streams, and kernel dispatch.
+- Parallel groups, rank placement, collectives, and pipeline transfers.
+- Session state and its allocation/lifecycle.
+- Request scheduling and memory admission.
+- Tokenization, conversation formatting, sampling, and output parsing.
+
+Session state must allow more than a conventional one-cache-per-physical-layer
+KV layout. Future architectures may need fixed-size recurrent state (such as
+Gated DeltaNet in Qwen4-35B-A3B), sparse-indexed or sliding-window KV caches, or
+per-pass KV/gated state for looped layers
+<|im_end|>

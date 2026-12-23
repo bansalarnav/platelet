@@ -1,0 +1,44 @@
+<|im_start|>user
+Doc #19 (tag=alpha_5):
+= chug kernel self-test (GPU 0) ===");
+
+    for (run_f32, tag, tol) in [(true, "f32", 1e-5f32), (false, "Bf16", 2e-2f32)] {
+        if run_f32 {
+            test_add_inplace::<f32>(tag, tol, &stream, &mod_elem)?;
+            test_swiglu::<f32>(tag, tol, &stream, &mod_swiglu)?;
+            test_rope::<f32>(tag, tol, &stream, &mod_rope)?;
+            test_rmsnorm::<f32>(tag, "qk_norm 128", 16, 128, 128, tol, &stream, &mod_rms)?;
+            test_rmsnorm::<f32>(tag, "hidden 5120", 4, 5120, 1024, tol, &stream, &mod_rms)?;
+            test_gqa_attention::<f32>(tag, "prefill 8", 8, 0, tol, &stream, &mod_attn)?;
+            test_gqa_attention::<f32>(tag, "decode past=37", 1, 37, tol, &stream, &mod_attn)?;
+            test_gqa_attention::<f32>(tag, "chunked 4+13", 4, 13, tol, &stream, &mod_attn)?;
+        } else {
+            test_add_inplace::<Bf16>(tag, tol, &stream, &mod_elem)?;
+            test_swiglu::<Bf16>(tag, tol, &stream, &mod_swiglu)?;
+            test_rope::<Bf16>(tag, tol, &stream, &mod_rope)?;
+            test_rmsnorm::<Bf16>(tag, "qk_norm 128", 16, 128, 128, tol, &stream, &mod_rms)?;
+            test_rmsnorm::<Bf16>(tag, "hidden 5120", 4, 5120, 1024, tol, &stream, &mod_rms)?;
+            test_gqa_attention::<Bf16>(tag, "prefill 8", 8, 0, tol, &stream, &mod_attn)?;
+            test_gqa_attention::<Bf16>(tag, "decode past=37", 1, 37, tol, &stream, &mod_attn)?;
+            test_gqa_attention::<Bf16>(tag, "chunked 4+13", 4, 13, tol, &stream, &mod_attn)?;
+        }
+    }
+
+    println!("=== ALL 16 KERNEL CHECKS PASSED ===");
+    Ok(())
+}
+
+
+// === src/distributed/mod.rs ===
+pub mod nccl;
+
+
+// === src/distributed/nccl.rs ===
+//! Thin dynamic-loading (`libloading`) FFI wrapper around `libnccl.so.2`.
+//!
+//! Designed for single-process, 1-OS-thread-per-GPU execution:
+//! call [`NcclComm::init_all`] once on the main thread, then move one
+//! [`NcclComm`] handle into each worker thread.
+
+use std::ffi::{CStr, c_char, c_int
+<|im_end|>

@@ -1,0 +1,62 @@
+<|im_start|>user
+Doc #63 (tag=alpha_0):
+e, rx)
+        })?
+    };
+    let elapsed = start.elapsed().as_secs_f64();
+    let mut first = vec![];
+    let mut total = vec![];
+    let mut outputs = vec![];
+    let mut gaps = vec![];
+    for (i, read) in readers.into_iter().enumerate() {
+        let mut out = vec![];
+        let mut prev = at(i);
+        for item in read {
+            let t = item?;
+            let delta = t.at.duration_since(prev).as_secs_f64() * 1000.;
+            if out.is_empty() {
+                first.push(delta);
+            } else {
+                gaps.push(delta);
+            }
+            prev = t.at;
+            out.push(t.id);
+            assert_eq!(t.last, out.len() == limits[i]);
+        }
+        assert_eq!(out.len(), limits[i]);
+        total.push(prev.duration_since(at(i)).as_secs_f64() * 1000.);
+        outputs.push(out);
+    }
+    assert_eq!(stats.admitted, inputs.len());
+    Ok(Round {
+        rate: limits.iter().sum::<usize>() as f64 / elapsed,
+        elapsed,
+        first,
+        total,
+        gaps,
+        outputs,
+        stats,
+    })
+}
+
+pub(super) fn benchmark(
+    engine: &mut PipelineEngine,
+    jobs: &[(usize, usize, usize)],
+    text: &Workload,
+    modes: &[&str],
+    reps: usize,
+    chunk: usize,
+    cap: usize,
+) -> Result<(), String> {
+    let period = env_num("ARRIVAL_US", 0)? as u64;
+    let check = env_num("AGREEMENT", 0)? != 0;
+    println!(
+        "tp,pp,capacity,requests,max_prompt,max_output,period_us,rep,mode,rate,ms,first50_ms,first95_ms,last50_ms,last95_ms,gap50_ms,gap95_ms,input_tokens,output_tokens,diff_tokens,diff_requests,replacements,prefill_steps,decode_steps,decode_rows,max_rows,mixed_steps,reference,min_busy,max_busy,fixed_diff,fixed_requests,kv_budget,max_active,peak_reserved,deferrals,hash"
+    );
+    for &(c, n, out) in jobs {
+        if out < 2 {
+            return Err("stream jobs need at least two output tokens".into());
+        }
+        let inputs = text.prompts(c, n)?;
+        l
+<|im_end|>

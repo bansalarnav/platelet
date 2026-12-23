@@ -1,0 +1,55 @@
+<|im_start|>user
+Doc #46 (tag=alpha_4):
+       for (refill, line, _) in results {
+                println!("{line},{}", if refill { d } else { 0 });
+            }
+            order.reverse();
+        }
+    }
+    Ok(())
+}
+fn network(args: &[String]) -> Result<(), String> {
+    use chug::engine::pipeline::net::Link;
+    use std::net::{TcpListener, TcpStream};
+    let back = args[2] == "receive";
+    let addr = &args[3];
+    let mut sockets = Vec::new();
+    if back {
+        let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
+        eprintln!("ready {}", listener.local_addr().unwrap());
+        for _ in 0..2 {
+            sockets.push(listener.accept().map_err(|e| e.to_string())?.0);
+        }
+    } else {
+        for _ in 0..2 {
+            sockets.push(TcpStream::connect(addr).map_err(|e| e.to_string())?);
+        }
+    }
+    PipelineEngine::run_node(
+        Path::new(&args[1]),
+        back as usize,
+        sockets,
+        96,
+        192,
+        512,
+        |engine, link| {
+            let prompt = vec![
+                151644, 872, 198, 3838, 374, 220, 16, 22, 353, 220, 17, 18, 30, 81917, 26753, 13,
+                151645, 198, 151644, 77091, 198, 151667, 271, 151668, 271,
+            ];
+            let fixture = engine.generate_batch(&[prompt], 8, false)?;
+            if fixture.output_tokens[0] != [16, 22, 24768, 220, 17, 18, 646, 387] {
+                return Err("remote reference mismatch".into());
+            }
+            eprintln!("remote fixture matched");
+            let p = prompts(32, 128);
+            let base = engine.generate_batch(&p, 16, false)?.output_tokens;
+            println!("mbps,delay_us,rows,rep,tok_s,ttft50_ms,seconds,diff");
+            for (mbps, delay_us) in [(0, 0), (10000, 100), (1000, 500)] {
+                let mut modes = [0, 64, 16];
+                for rep in 0..3 {
+                    for rows in modes {
+                        *link.write().unwrap() = Link {
+                            rows,
+  
+<|im_end|>

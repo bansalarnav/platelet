@@ -1,0 +1,80 @@
+<|im_start|>user
+Doc #20 (tag=alpha_6):
+:sync::OnceLock;
+
+use cuda_core::{CudaStream, DeviceBuffer, DriverError};
+use libloading::Library;
+
+use crate::dtype::{Bf16, F16, FloatElem};
+
+// nccl.h (`ncclResult_t`)
+const NCCL_SUCCESS: c_int = 0;
+
+// nccl.h (`ncclDataType_t`)
+pub const NCCL_FLOAT16: c_int = 6;
+pub const NCCL_FLOAT32: c_int = 7;
+pub const NCCL_BFLOAT16: c_int = 9;
+
+// nccl.h (`ncclRedOp_t`)
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NcclRedOp {
+    Sum = 0,
+    Prod = 1,
+    Max = 2,
+    Min = 3,
+    Avg = 4,
+}
+
+/// Element types supported by `NcclComm`.
+pub trait NcclDtype: FloatElem {
+    const NCCL_DATA_TYPE: c_int;
+}
+
+impl NcclDtype for Bf16 {
+    const NCCL_DATA_TYPE: c_int = NCCL_BFLOAT16;
+}
+
+impl NcclDtype for F16 {
+    const NCCL_DATA_TYPE: c_int = NCCL_FLOAT16;
+}
+
+impl NcclDtype for f32 {
+    const NCCL_DATA_TYPE: c_int = NCCL_FLOAT32;
+}
+
+#[derive(Debug)]
+pub enum NcclError {
+    LibraryLoad(String),
+    Driver(DriverError),
+    Nccl { code: c_int, message: String },
+    InvalidArgs(String),
+}
+
+impl fmt::Display for NcclError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LibraryLoad(msg) => write!(f, "failed to load libnccl: {msg}"),
+            Self::Driver(err) => write!(f, "CUDA driver error in NCCL wrapper: {err}"),
+            Self::Nccl { code, message } => write!(f, "NCCL error ({code}): {message}"),
+            Self::InvalidArgs(msg) => write!(f, "invalid NCCL arguments: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for NcclError {}
+
+impl From<DriverError> for NcclError {
+    fn from(err: DriverError) -> Self {
+        Self::Driver(err)
+    }
+}
+
+type NcclCommRaw = *mut c_void;
+type CudaStreamRaw = *mut c_void;
+
+type FnNcclCommInitAll = unsafe extern "C" fn(*mut NcclCommRaw, c_int, *const c_int) -> c_int;
+type FnNcclCommDestroy = unsafe extern "C" fn(NcclCommRaw) -> c_int;
+type FnNcclAllReduce = unsafe extern "C" fn(
+    *const c_void, // sendbu
+<|im_end|>

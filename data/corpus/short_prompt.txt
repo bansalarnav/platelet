@@ -1,0 +1,6 @@
+<|im_start|>system
+You are Qwen, a helpful systems programming assistant.<|im_end|>
+<|im_start|>user
+Write a fast lock-free BPE tokenizer in Blood and explain how it avoids regex overhead.<|im_end|>
+<|im_start|>assistant
+<think>

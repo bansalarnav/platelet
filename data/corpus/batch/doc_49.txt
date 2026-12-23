@@ -1,0 +1,53 @@
+<|im_start|>user
+Doc #49 (tag=alpha_0):
+::ProjectionTiles;
+use std::path::Path;
+use std::time::Instant;
+
+type Tokens = Vec<Vec<u32>>;
+type Result<T> = std::result::Result<T, String>;
+
+fn prompts(count: usize, short: usize, long: usize) -> Tokens {
+    (0..count)
+        .map(|r| {
+            let len = if r < count / 2 { short } else { long };
+            (0..len)
+                .map(|t| 1000 + ((r * 131 + t * 17) % 30000) as u32)
+                .collect()
+        })
+        .collect()
+}
+
+fn burst(engine: &mut PipelineEngine, batch: &[Vec<u32>], n: usize) -> Result<Tokens> {
+    let res = engine.generate_batch(batch, n, false)?;
+    if res.output_tokens.iter().any(|row| row.len() != n) || res.output_tokens.len() != batch.len()
+    {
+        return Err("incomplete output".into());
+    }
+    Ok(res.output_tokens)
+}
+
+// Use the same prompts in different arrival orders. Measure short and long
+// requests separately because equal throughput can hide a latency tradeoff.
+fn order_test(model: &Path, count: usize, output: usize, reps: usize) -> Result<()> {
+    let topology = ParallelConfig::new(2, 2, vec![0, 1, 2, 3])?;
+    let mut engine = PipelineEngine::load(model, topology, count, 512 + output, 1024)?;
+    let batch = prompts(count, 128, 512);
+    let half = count / 2;
+    println!(
+        "order,count,output,trial,balanced,tokens_per_s,short_mean_ttft_ms,long_mean_ttft_ms,mismatches"
+    );
+    for order in ["grouped", "alternating", "shuffled"] {
+        let mut ids: Vec<_> = (0..count).collect();
+        if order == "alternating" {
+            ids = (0..half).flat_map(|i| [i, i + half]).collect();
+        } else if order == "shuffled" {
+            let mut seed = 17u32;
+            for i in (1..count).rev() {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                ids.swap(i, (seed as usize) % (i + 1));
+            }
+        }
+        let requests: Tokens = ids.iter().map(|&i| batch[i].clone()).collect();
+        let m
+<|im_end|>

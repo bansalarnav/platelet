@@ -1,0 +1,220 @@
+<|im_start|>system
+Review the following Rust inference engine code carefully.<|im_end|>
+<|im_start|>user
+// === README.md ===
+# chug
+
+> **Warning:** this README was written by AI.
+
+> **Work in progress:** The main inference engine in [`src/`](src/) is still incomplete. currently using a standalone experimental Rust/CUDA prototype in [`benchmarks/rust-tp2-pp2-engine/`](benchmarks/rust-tp2-pp2-engine/) to test and benchmark different parallelism, scheduling, memory, and kernel techniques before implementing the real engine.
+
+## Custom Rust/CUDA Prototype vs. vLLM
+
+All experiments below were run on **Qwen3-32B (BF16)** across **4× RTX A4500 20 GB** GPUs 
+
+![Rust TP2+PP2 vs vLLM decode and prefill throughput, Qwen3-32B on 4x RTX A4500](benchmarks/rust-tp2-pp2-engine/qwen3-32b-tp2-pp2-vs-vllm.svg)
+
+* **Initial TP2+PP2 sweep** (`128 in / 128 out`, C=1..112; `128..8K` prefill): Beat vLLM TP2+PP2 on all **14/14** decode and prefill points, reaching **1,123 tok/s** decode at C=112 (+30.3% vs vLLM peak, 0 preemptions), **3,089 tok/s** 4K prefill, and **57.9 ms** single-stream TPOT (88.4% of the 640 GB/s GDDR6 roofline) with exact 8/8 greedy parity.
+* **Extended high-concurrency sweep** ([`comparison/summary.csv`](benchmarks/rust-tp2-pp2-engine/comparison/summary.csv)): Reached **1,533 tok/s at C=240** vs vLLM's 1,022 tok/s (+50.0% as vLLM hit KV capacity pressure). *(Note: Rust ran in-process while vLLM served localhost HTTP.)*
+
+## Experiments & Results
+
+### Hardware Roofline & Profiling
+* **Measured hardware ceilings** ([`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/)): 591 GB/s GDDR6 bandwidth, 89.1 TFLOPS dense BF16, 51.7 GB/s NVLink, and 10.2 GB/s cross-pair PCIe.
+* **Where time actually goes**: Pipeline stage transfers were only **0.23%** (TP2+PP2) and **0.09%** (PP4) of decode time, whereas TP4 collectives consumed **46.2% of prefill** and **37.7% of decode** time.
+
+### What Worked Well
+| Experiment | Location | Key Result |
+|---|---|---|
+| **Split-KV Long-Context Decode (FlashDecoding)** | [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | **2.6×** faster `C=1, 8K` TP4 decode (`89.0 → 34.3 ms/tok`); `4K` decode **1.82×** (TP4), **1.44×** (TP2+PP2), **1.22×** (PP4). |
+| **Virtual-Stage Interleaved PP (`V=2`, `V=4`)** | [`results_pp_research.csv`](benchmarks/rust-tp2-pp2-engine/results_pp_research.csv), [`results_pp_deep_dive.csv`](benchmarks/rust-tp2-pp2-engine/results_pp_deep_dive.csv) | Cuts `C=1` prefill bubble by `V×` at zero extra VRAM and exact parity: **+27–43%** single-request prefill (**3,473 tok/s** PP4 2K; **3,464 tok/s** TP2+PP2 4K; **3,173 tok/s** PP4 8K, +40% over TP4) and **−10.5%** PP4 P95 ITL under chunked P/D. |
+| **Speculative Decoding on PP (`Qwen3-0.6B → 32B`)** | [`results_pp_research.csv`](benchmarks/rust-tp2-pp2-engine/results_pp_research.csv), [`results_pp_deep_dive.csv`](benchmarks/rust-tp2-pp2-engine/results_pp_deep_dive.csv) | Verifying `k=32` tokens adds only **+8.1% (PP4)** / **+9.0% (TP2+PP2)** step latency vs **+51.4% on TP4**. Exact lossless **2.82× geomean** on PP4 (up to **3.89× / 34.8 tok/s**, beating unspeculated TP4) and **2.36× geomean** on TP2+PP2 (up to **3.29× / 57.5 tok/s**); multi-wave pipelined verify added **+8.7%** on PP4 math. |
+| **Intra-Layer Dual-Batch TP4 Overlap** | [`interleave.rs`](benchmarks/rust-tp2-pp2-engine/src/engine/worker/interleave.rs), [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | Interleaving two full batches (`Attn A / B`, `MLP A / B` overlapped with `Reduce A / B`) gained **+5.8% to +10.3%** on prefill+decode (C=32..160, `983 → 1,084 tok/s`, exact token match) and **+17.0%** on above-ridge decode (`C=224`, `1,544 → 1,806 tok/s`, confirming the ~174-row roofline crossover). |
+| **Hierarchical NVLink+PCIe TP4 Reduction** | [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | Combined with dual-batch interleave, boosted TP4 by **+15.1% to +18.4%** (`C=32: 517 → 612`, `C=96: 916 → 1,072`, `C=160: 983 → 1,131 tok/s`; minor BF16 summation-order diffs). |
+| **Continuous Batching & Mixed P/D Scheduling** | [`comparison/live/`](benchmarks/rust-tp2-pp2-engine/comparison/live/), [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | Iteration-level scheduling with KV recycling gained **+60.8%** (mixed) to **+104.8%** (staggered) vs cohort batching; mixed P/D on paced arrivals improved TP4 **+25%** (`180 → 226 tok/s`, P95 E2E −26%) and PP4 **+26%** (`108 → 136 tok/s`, P95 ITL `530 → 380 ms`). |
+| **Dynamic Prefill Load Balancing** | [`comparison/overlap/`](benchmarks/rust-tp2-pp2-engine/comparison/overlap/) | Longest-first slot assignment + shortest-first service improved mixed-length prefill+decode throughput by **+19.7%** (`239.8 → 287.2 tok/s`) with exact parity on grouped bursts. |
+| **Asymmetric PP4 Layers & CPU `embed_tokens`** | [`results_pp_research.csv`](benchmarks/rust-tp2-pp2-engine/results_pp_research.csv), [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | Balancing PP4 as `15/17/17/15` broke the C=192 OOM wall to reach **1,120 tok/s at C=224** (+9.6%). Offloading `embed_tokens` (1.45 GiB) to CPU pushed TP2+PP2 to **C=256 (1,548 tok/s)** with zero slowdown at C=240. |
+
+### What Didn't Pan Out (and Why)
+| Experiment | Location | Key Result |
+|---|---|---|
+| **PP Transfer Streams, 4-Way Async Ring & Boundary Tile-Streaming** | [`PIPELINE.md`](benchmarks/rust-tp2-pp2-engine/PIPELINE.md), [`comparison/ring/`](benchmarks/rust-tp2-pp2-engine/comparison/ring/), [`comparison/boundary/`](benchmarks/rust-tp2-pp2-engine/comparison/boundary/) | **<1%** throughput change: even with ~99% verified stream overlap, stage boundary transfers are <0.25% of step time on a single node. |
+| **Extra Pipeline Slots (`4` on PP2, `8` on PP4)** | [`comparison/ring/`](benchmarks/rust-tp2-pp2-engine/comparison/ring/), [`comparison/boundary/`](benchmarks/rust-tp2-pp2-engine/comparison/boundary/) | Usually **slower** (−10% to −34%): halving decode microbatch size below the compute ridge point doubles weight memory reads. |
+| **Custom Fused-TP GEMM & Row-Tiled TP Reductions** | [`comparison/live/`](benchmarks/rust-tp2-pp2-engine/comparison/live/), [`comparison/overlap/`](benchmarks/rust-tp2-pp2-engine/comparison/overlap/) | Custom GEMM trailed cuBLASLt by **~32%** at C=96; row-tiled cuBLASLt TP reductions regressed **−3% to −27%** from extra weight reads and launch overhead. |
+| **Zero-SM DMA Column-Sliced (`N-Split`) TP4** | [`results_tp4_nsplit.csv`](benchmarks/rust-tp2-pp2-engine/results_tp4_nsplit.csv) | NCCL `N-Split` regressed (−9% to −25%) from SM contention; Copy-Engine DMA scaled monotonically (**+11.4%** decode, **+12.6–14.4%** prefill vs its unsplit DMA baseline), though the 2×-traffic prototype still trailed single-shot NCCL. |
+| **CUTLASS 3.8 Epilogue Peer-Mirroring (TP2 NVLink)** | [`comparison/cutlass/`](benchmarks/rust-tp2-pp2-engine/comparison/cutlass/) | **+0.77%** auto-calibrated at C=256 (no meaningful gain over local CUTLASS; NVLink AllReduce is already tiny). |
+| **Simulated Multi-Node TCP Streaming** | [`comparison/live/`](benchmarks/rust-tp2-pp2-engine/comparison/live/) | **+0.45–0.6%** at 1–10 Gbit/s (exact parity across 27 runs): limited because the receiver still waited for the full activation before starting the next stage. |
+
+## Reference Baselines
+
+External engine baselines (vLLM, SGLang, TurboMind, llama.cpp) on the same 4× RTX A4500 machine are archived in [`benchmarks/qwen3-32b/`](benchmarks/qwen3-32b/).
+
+## Running the Main Crate
+
+```sh
+cargo run
+```
+
+
+// === PLAN.md ===
+# Chug project plan
+
+This document records the project's intent and the reasoning behind its initial
+direction. It is a reference for the author and future LLM conversations, not a
+fixed specification or an instruction to start implementing the whole plan.
+
+## Ownership and working style
+
+The author plans to write the implementation themselves. LLMs can help explain
+concepts, examine designs, interpret measurements, review code, and maintain
+documentation when asked. Do not assume this plan authorizes writing engine
+code, installing software, changing the remote machine, or running benchmarks.
+Follow the author's current request.
+
+Keep the implementation understandable and the decisions backed by measurements.
+Reusable components matter, but interfaces should evolve with working models.
+The exact crate layout, public API, worker process model, and kernel toolchain
+remain implementation decisions.
+
+## What we want to build
+
+Build an LLM inference engine in Rust with CUDA GPU execution. It should load
+weights and perform inference itself. Existing engines are references and
+benchmark baselines, rather than the backend behind a Rust wrapper.
+
+The original motivation was efficient inference for DeepSeek V4.1 Flash or
+GLM-5.3-Flash. Those remain possible later targets, alongside
+`thinkingmachines/Inkling-2-Mini` and `Qwen/Qwen4-35B-A3B` as concrete smaller
+MoE / hybrid-architecture targets for `bly`. First build a useful engine for a
+substantial dense model on hardware already available, with reusable support for
+tensor parallelism, pipeline parallelism, and additional architectures.
+
+## Initial target
+
+- Model: `Qwen/Qwen3-32B`.
+- Weights and KV state: BF16 initially, with appropriate higher-precision
+  accumulation in numerical operations.
+- Hardware: all four RTX A4500 GPUs on `bly`.
+- Execution: multi-GPU from the first full-model milestone.
+- Initial workload: one request, short context, ordinary autoregressive decoding.
+  Start with a 2K–4K total context budget and validate actual memory use.
+- First interface: a CLI. HTTP serving follows once inference works.
+
+Qwen3-32B provides a conventional dense transformer on which to develop loading,
+attention, caching, distributed execution, and scheduling. Small models or small
+synthetic layers are useful test fixtures; they are not the main product target.
+Quantization is a later optimization, rather than a prerequisite for the first
+correct implementation.
+
+The existing benchmark campaign pins checkpoint revision
+`9216db5781bf21249d130ec9da846c4624c16137`. Reuse that revision for matched
+comparisons unless deliberately establishing a new baseline.
+
+## Available machine
+
+Read-only inspection on 2026-11-13 established:
+
+- Host: SSH alias `bly`, `bly.cs.illinois.edu`.
+- CPU: Intel Core i9-10900X, 10 cores / 20 threads.
+- RAM: nominal 128 GB. Available RAM varies because the machine is shared.
+- GPUs: four RTX A4500s, each reporting 20,470 MiB VRAM, compute capability 8.6,
+  and a 200 W power limit.
+- Topology: GPUs 0/1 are an NVLink pair; GPUs 2/3 are another NVLink pair.
+  Cross-pair communication uses PCIe. Every pair supports peer reads and writes.
+  All-to-all P2P capability does not mean an all-to-all NVLink fabric.
+- Platform: ASUS WS X299 SAGE, one NUMA node, RHEL 9.9.
+- Storage: approximately 2 TB NVMe and 4 TB SATA HDD. At inspection, NVMe-backed
+  `/srv` had only about 12 GB free; HDD-backed `/srv/local` had about 2.6 TB free.
+
+The initial inspection found driver 595.71.05 and CUDA compatibility 13.2, but no
+toolkit or Rust compiler on the noninteractive PATH. Subsequent benchmark work
+created tool environments; consult the retained setup logs and recheck current
+availability rather than treating either observation as permanent. Driver CUDA
+compatibility alone does not establish toolkit availability.
+
+Use storage explicitly allocated to the author's account. The benchmark README
+records cleanup of an earlier location inside another user's directory. Do not
+reuse that location or infer authorization from writable permissions. Recheck
+free space before downloading weights or producing converted copies.
+
+## Architecture direction
+
+### Parallelism is reusable infrastructure
+
+Implement generic TP and PP building blocks. A topology configuration assigns
+devices to groups and layers to stages. The model supplies the rules that make
+its tensors and operations partitionable.
+
+Support these initial layouts through the same machinery:
+
+- TP4 / PP1: one tensor-parallel group spanning all GPUs.
+- TP2 / PP2: stage 0 on GPUs 0/1, stage 1 on GPUs 2/3, with TP inside each pair.
+
+For TP2 / PP2, frequent TP reductions stay within the NVLink pairs. Pipeline
+transfers cross PCIe. This layout is an explicit deployment choice, not a
+special-case model implementation. PP also needs scheduling to overlap useful
+work; it does not automatically accelerate one autoregressive request.
+
+Use reusable operations such as column-parallel linear layers, row-parallel
+linear layers, head-partitioned attention, and vocabulary-parallel embeddings
+and output projections. Keep transport and collectives behind a communication
+interface, initially backed by NCCL where appropriate.
+
+Make stage boundaries explicit: hidden states, residual state where required,
+and necessary metadata. Define whether transferred tensors are replicated or
+sharded. Preserve collective ordering and stream dependencies across workers.
+
+### Model adapters compose those operations
+
+A model implementation owns configuration interpretation, checkpoint mapping,
+layer construction, forward execution, and its partitioning constraints. It
+should reuse parallel layers and communication rather than implementing its own
+distributed runtime.
+
+Separate these responsibilities:
+
+- Model execution and model-specific weight loading.
+- Device buffers, GPU operations, streams, and kernel dispatch.
+- Parallel groups, rank placement, collectives, and pipeline transfers.
+- Session state and its allocation/lifecycle.
+- Request scheduling and memory admission.
+- Tokenization, conversation formatting, sampling, and output parsing.
+
+Session state must allow more than a conventional one-cache-per-physical-layer
+KV layout. Future architectures may need fixed-size recurrent state (such as
+Gated DeltaNet in Qwen4-35B-A3B), sparse-indexed or sliding-window KV caches, or
+per-pass KV/gated state for looped layers (as in Inkling 2 Mini). A new model
+may require new operations or kernels; an adapter cannot eliminate that work.
+
+Begin with compiled-in Rust model implementations. Dynamic plugins and a general
+graph compiler are not initial requirements. Validate the boundaries with a
+second architecture before declaring the adapter API stable.
+
+### Rust and CUDA implementation
+
+Use Rust for the runtime and resource ownership. Use established CUDA libraries
+such as cuBLAS for the initial matrix multiplications. Evaluate cuda-oxide for
+custom kernels, starting with a small operation before relying on it broadly.
+CUDA C++ kernels and existing attention implementations are also acceptable.
+
+Keep kernel selection separate from model semantics. Replacing a normalization
+or attention implementation should not require redesigning a model adapter.
+Pin and validate toolchains on the actual A4500 hardware. Avoid making progress
+depend on experimental compiler support or newer-GPU-only instructions.
+
+### Execution choices are parameters, not constants
+
+The engine should not hard-code scheduling and parallelism choices that the
+right answer depends on. In particular, keep these independently controllable:
+
+- Compute batch size: how many requests share each read of the weights.
+- Communication tile size: how much of an output must be ready before it is
+  sent to the next TP rank or pipeline stage.
+- Pipeline depth: how many independent batches are in flight, and their buffers.
+- Prefill chunk size and the prefill/decode mix.
+- Stream count, KV cache allocation, layer-
+<|im_end|>
+<|im_start|>assistant
+<think>
+Let's inspect the hot loops.
+</think>

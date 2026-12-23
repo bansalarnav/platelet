@@ -1,0 +1,73 @@
+<|im_start|>user
+Doc #16 (tag=alpha_2):
+itions)?;
+
+    let launch = mod_rope.prepare_rope_neox::<T>(LaunchConfig2D::new(
+        (n_tokens as u32, (n_q_heads + n_kv_heads) as u32),
+        (half as u32, 1),
+        0,
+    ))?;
+
+    mod_rope.rope_neox::<T>(
+        stream,
+        &launch,
+        &mut q_dev,
+        &mut k_dev,
+        &pos_dev,
+        n_tokens as u32,
+        n_q_heads as u32,
+        n_kv_heads as u32,
+        head_dim as u32,
+        theta,
+    )?;
+
+    let got_q = q_dev.to_host_vec(stream)?;
+    let got_k = k_dev.to_host_vec(stream)?;
+    check_err(
+        &format!("rope_neox<{tag}> [Q]"),
+        max_abs_err(&got_q, &want_q),
+        tol,
+    )?;
+    check_err(
+        &format!("rope_neox<{tag}> [K]"),
+        max_abs_err(&got_k, &want_k),
+        tol,
+    )
+}
+
+fn test_rmsnorm<T: FloatElem>(
+    tag: &str,
+    label: &str,
+    n_rows: usize,
+    hidden_dim: usize,
+    block_size: u32,
+    tol: f32,
+    stream: &Arc<cuda_core::CudaStream>,
+    mod_rms: &rmsnorm::gpu::LoadedModule,
+) -> Result<(), Box<dyn Error>> {
+    let eps = 1e-6f32;
+    let x_in = to_elem_vec::<T>(&pseudo_rand(6 + hidden_dim as u64, n_rows * hidden_dim));
+    let w_in = to_elem_vec::<T>(&pseudo_rand(7 + hidden_dim as u64, hidden_dim));
+
+    let mut want = vec![0.0f32; n_rows * hidden_dim];
+    for r in 0..n_rows {
+        let row = &x_in[r * hidden_dim..(r + 1) * hidden_dim];
+        let sum_sq: f32 = row
+            .iter()
+            .map(|v| {
+                let f = v.to_f32();
+                f * f
+            })
+            .sum();
+        let inv_rms = 1.0 / (sum_sq / (hidden_dim as f32) + eps).sqrt();
+        for c in 0..hidden_dim {
+            want[r * hidden_dim + c] = (row[c].to_f32() * inv_rms) * w_in[c].to_f32();
+        }
+    }
+
+    let x_dev = DeviceBuffer::from_host(stream, &x_in)?;
+    let w_dev = DeviceBuffer::from_host(stream, &w_in)?;
+    let mut out_dev = DeviceBuffer::<T>::zeroed(stream, n_rows * hidden_dim)?;
+
+    let launch = mod_rms.pre
+<|im_end|>

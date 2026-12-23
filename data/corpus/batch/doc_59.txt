@@ -1,0 +1,64 @@
+<|im_start|>user
+Doc #59 (tag=alpha_3):
+            } else {
+                Err("bad job".to_string())
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let trace = if env_num("TRACE", 0)? != 0 {
+        Some(Trace::load()?)
+    } else {
+        None
+    };
+    let reps = env_num("REPS", if trace.is_some() { 1 } else { 3 })?;
+    let live = env_num("LIVE_CAP", 0)?;
+    let max_c = env_num(
+        "CAP",
+        if live > 0 {
+            live
+        } else {
+            jobs.iter().map(|j| j.0).max().unwrap()
+        },
+    )?;
+    let required = jobs
+        .iter()
+        .map(|j| j.1.checked_add(j.2))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("prompt plus output size overflow")?
+        .into_iter()
+        .max()
+        .ok_or("empty jobs")?;
+    let len = env_num("LEN", required)?;
+    if len < required
+        || reps == 0
+        || max_c == 0
+        || live > max_c
+        || (live == 0 && jobs.iter().any(|j| j.0 > max_c))
+    {
+        return Err("insufficient LEN, CAP or REPS for requested jobs".into());
+    }
+    let chunk = env_num("CHUNK", 512)?;
+    if chunk == 0 {
+        return Err("empty CHUNK".into());
+    }
+    let mut engine = PipelineEngine::load(
+        Path::new(&args[1]),
+        ParallelConfig::new(tp, pp, vec![0, 1, 2, 3])?,
+        max_c,
+        len,
+        chunk,
+    )?;
+    let modes = env::var("MODES").unwrap_or_else(|_| "dma".into());
+    let modes = modes.split(',').collect::<Vec<_>>();
+    if modes.iter().any(|name| name.is_empty())
+        || modes.iter().collect::<std::collections::HashSet<_>>().len() != modes.len()
+    {
+        return Err("empty or duplicate MODES entry".into());
+    }
+    let text = Workload::load(Path::new(&args[1]), engine.cfg.vocab_size)?;
+    if env_num("FORCE_CORPUS", 0)? != 0 {
+        if trace.is_some() || live > 0 {
+            return Err("corpus scoring requires untimed fixed batches".into());
+        }
+        return agreement::score(&mut engine, &jobs, 
+<|im_end|>

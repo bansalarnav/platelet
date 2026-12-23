@@ -1,0 +1,98 @@
+<|im_start|>user
+Doc #30 (tag=alpha_2):
+ {
+                        smem.write(dot * scale);
+                    }
+                }
+            }
+            thread::sync_threads();
+
+            let score = unsafe { smem.read() };
+            thread::sync_threads();
+
+            let new_m = m.max(score);
+            let rescale = if l == 0.0 { 0.0 } else { (m - new_m).exp() };
+            let w = (score - new_m).exp();
+            l = l * rescale + w;
+            acc_d = acc_d * rescale + w * v_d;
+            m = new_m;
+        }
+
+        if in_bounds {
+            // SAFETY: Each (token_idx, q_head_idx, d) uniquely owns one element of `out`.
+            unsafe {
+                *out.get_unchecked_mut(q_idx) = T::from_f32(acc_d / l);
+            }
+        }
+    }
+}
+
+
+
+// === src/kernels/device_ops/attention.rs ===
+use cuda_device::device;
+
+use crate::dtype::FloatElem;
+
+#[device]
+#[allow(unused_variables)]
+pub fn gqa_head<T: FloatElem>(
+    q: *const T,
+    k_cache: *const T,
+    v_cache: *const T,
+    out: *mut T,
+    head_dim: u32,
+    seq_len: u32,
+    scale: f32,
+) {
+}
+
+
+// === src/kernels/device_ops/elemwise.rs ===
+use cuda_device::device;
+
+use crate::dtype::FloatElem;
+
+#[device]
+#[allow(unused_variables)]
+pub fn add_elem<T: FloatElem>(a: T, b: T) -> T {
+    T::from_f32(a.to_f32() + b.to_f32())
+}
+
+
+// === src/kernels/device_ops/mod.rs ===
+pub mod attention;
+pub mod elemwise;
+pub mod rmsnorm;
+pub mod rope;
+pub mod swiglu;
+
+
+// === src/kernels/device_ops/rmsnorm.rs ===
+use cuda_device::device;
+
+use crate::dtype::FloatElem;
+
+#[device]
+#[allow(unused_variables)]
+pub fn rmsnorm_row<T: FloatElem>(
+    x: *const T,
+    weight: *const T,
+    out: *mut T,
+    hidden_dim: u32,
+    eps: f32,
+) {
+}
+
+
+// === src/kernels/device_ops/rope.rs ===
+use cuda_device::device;
+
+use crate::dtype::FloatElem;
+
+#[device]
+pub fn rope_neox_pair<T: FloatElem>(lo: T, hi: T, cos: f32, sin: f32) -> (T, T) {
+    let lo_f = lo.to_f32();
+    let hi_f = hi.to_f32();
+    let new_lo = lo_f 
+<|im_end|>

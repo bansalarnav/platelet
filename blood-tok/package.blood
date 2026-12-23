@@ -1,0 +1,5 @@
+Package {
+    name: "qwen3_tok"
+    src: "src"
+    entry: "qwen3_tok.main"
+}

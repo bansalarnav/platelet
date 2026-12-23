@@ -1,0 +1,56 @@
+<|im_start|>user
+Doc #47 (tag=alpha_5):
+             delay_us,
+                        };
+                        let r = engine.generate_batch(&p, 16, false)?;
+                        let d = diff(&base, &r.output_tokens);
+                        println!(
+                            "{mbps},{delay_us},{rows},{rep},{:.3},{:.3},{:.6},{d}",
+                            r.aggregate_output_tok_s,
+                            quantile(r.ttft_ms, 0.5),
+                            r.total_elapsed_s
+                        );
+                        if d != 0 {
+                            return Err("TCP tile mismatch".into());
+                        }
+                    }
+                    modes.rotate_left(1);
+                }
+            }
+            Ok(())
+        },
+    )
+}
+fn cut(engine: &mut PipelineEngine) -> Result<(), String> {
+    let start = Instant::now();
+    let trials = engine.tune_cutlass(&prompts(8, 128), &[8, 48, 128])?;
+    eprintln!("calibration took {:.2}s", start.elapsed().as_secs_f64());
+    for t in trials {
+        eprintln!(
+            "tune,{},{},{},{:.4},{}",
+            t.rows, t.decode, t.mode, t.ms, t.selected
+        );
+    }
+    println!("requests,rep,mode,tok_s,seconds,ttft50_ms,tpot50_ms,diff_base,diff_local");
+    for c in [16, 96, 256] {
+        let p = prompts(c, 128);
+        let mut modes = [
+            "dma",
+            "cut-local",
+            "cut-peer",
+            "cut-local-decode",
+            "cut-decode",
+            "cut-auto",
+        ];
+        for rep in 0..3 {
+            let mut out = std::collections::HashMap::new();
+            for mode in modes {
+                engine.set_boundary(mode)?;
+                let r = engine.generate_batch(&p, 32, false)?;
+                assert!(r.output_tokens.iter().all(|v| v.len() == 32));
+                eprintln!("c={c} rep={rep} {mode} {:.2}", r.aggregate_output_tok_s);
+                out.insert(mode, r);
+            }
+            for mode in modes {
+           
+<|im_end|>

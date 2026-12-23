@@ -1,0 +1,66 @@
+<|im_start|>user
+Doc #25 (tag=alpha_4):
+lf.all_reduce_raw::<T>(
+                send.cu_deviceptr(),
+                recv.cu_deviceptr(),
+                send.len(),
+                op,
+                stream,
+            )
+        }
+    }
+
+    /// Raw-pointer `ncclAllReduce`.
+    ///
+    /// # Safety
+    /// `send_ptr` and `recv_ptr` must be valid device pointers on this rank's GPU
+    /// with at least `count` elements of `T`, and `stream` must belong to this GPU.
+    pub unsafe fn all_reduce_raw<T: NcclDtype>(
+        &mut self,
+        send_ptr: u64,
+        recv_ptr: u64,
+        count: usize,
+        op: NcclRedOp,
+        stream: &CudaStream,
+    ) -> Result<(), NcclError> {
+        if count == 0 {
+            return Ok(());
+        }
+        stream.context().bind_to_thread()?;
+        // SAFETY: Caller guarantees device pointer validity and matching collective calls across ranks.
+        self.lib.check(unsafe {
+            (self.lib.all_reduce)(
+                send_ptr as *const c_void,
+                recv_ptr as *mut c_void,
+                count,
+                T::NCCL_DATA_TYPE,
+                op as c_int,
+                self.raw,
+                stream.cu_stream() as CudaStreamRaw,
+            )
+        })
+    }
+
+    /// Enqueues a point-to-point `ncclSend` to `peer` rank on `stream`.
+    pub fn send<T: NcclDtype>(
+        &mut self,
+        buf: &DeviceBuffer<T>,
+        peer: usize,
+        stream: &CudaStream,
+    ) -> Result<(), NcclError> {
+        // SAFETY: `buf` is valid for `buf.len()` elements of `T`.
+        unsafe { self.send_raw::<T>(buf.cu_deviceptr(), buf.len(), peer, stream) }
+    }
+
+    /// Raw-pointer `ncclSend`.
+    ///
+    /// # Safety
+    /// `send_ptr` must be a valid device pointer on this rank's GPU with at least
+    /// `count` elements of `T`, and `peer` must call a matching `recv`.
+    pub unsafe fn send_raw<T: NcclDtype>(
+        &mut self,
+        send_ptr: u64,
+        count: usize,
+        peer: usize,
+      
+<|im_end|>

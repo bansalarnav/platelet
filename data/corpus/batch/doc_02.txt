@@ -1,0 +1,13 @@
+<|im_start|>user
+Doc #2 (tag=alpha_2):
+). |
+| **Continuous Batching & Mixed P/D Scheduling** | [`comparison/live/`](benchmarks/rust-tp2-pp2-engine/comparison/live/), [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | Iteration-level scheduling with KV recycling gained **+60.8%** (mixed) to **+104.8%** (staggered) vs cohort batching; mixed P/D on paced arrivals improved TP4 **+25%** (`180 → 226 tok/s`, P95 E2E −26%) and PP4 **+26%** (`108 → 136 tok/s`, P95 ITL `530 → 380 ms`). |
+| **Dynamic Prefill Load Balancing** | [`comparison/overlap/`](benchmarks/rust-tp2-pp2-engine/comparison/overlap/) | Longest-first slot assignment + shortest-first service improved mixed-length prefill+decode throughput by **+19.7%** (`239.8 → 287.2 tok/s`) with exact parity on grouped bursts. |
+| **Asymmetric PP4 Layers & CPU `embed_tokens`** | [`results_pp_research.csv`](benchmarks/rust-tp2-pp2-engine/results_pp_research.csv), [`comparison/roofline/`](benchmarks/rust-tp2-pp2-engine/comparison/roofline/) | Balancing PP4 as `15/17/17/15` broke the C=192 OOM wall to reach **1,120 tok/s at C=224** (+9.6%). Offloading `embed_tokens` (1.45 GiB) to CPU pushed TP2+PP2 to **C=256 (1,548 tok/s)** with zero slowdown at C=240. |
+
+### What Didn't Pan Out (and Why)
+| Experiment | Location | Key Result |
+|---|---|---|
+| **PP Transfer Streams, 4-Way Async Ring & Boundary Tile-Streaming** | [`PIPELINE.md`](benchmarks/rust-tp2-pp2-engine/PIPELINE.md), [`comparison/ring/`](benchmarks/rust-tp2-pp2-engine/comparison/ring/), [`comparison/boundary/`](benchmarks/rust-tp2-pp2-engine/comparison/boundary/) | **<1%** throughput change: even with ~99% verified stream overlap, stage boundary transfers are <0.25% of step time on a single node. |
+| **Extra Pipeline Slots (`4` on PP2, `8` on PP4)** | [`comparison/ring/`](benchmarks/rust-tp2-pp2-engine/comparison/ring/), [`comparison/boundary/`](benchmarks/rust-tp2-pp2-engine/comparison/boundary/) | Usually **slower** (−10% to −34%): 
+<|im_end|>

@@ -1,0 +1,54 @@
+<|im_start|>user
+Doc #15 (tag=alpha_1):
+ut out_dev, d as u32)?;
+
+    let got = out_dev.to_host_vec(stream)?;
+    check_err(&format!("swiglu<{tag}>"), max_abs_err(&got, &want), tol)
+}
+
+fn test_rope<T: FloatElem>(
+    tag: &str,
+    tol: f32,
+    stream: &Arc<cuda_core::CudaStream>,
+    mod_rope: &rope::gpu::LoadedModule,
+) -> Result<(), Box<dyn Error>> {
+    let n_tokens = 5usize;
+    let n_q_heads = 16usize;
+    let n_kv_heads = 2usize;
+    let head_dim = 128usize;
+    let half = head_dim / 2;
+    let theta = 1_000_000.0f32;
+    let positions: Vec<i64> = vec![0, 1, 7, 1024, 1_000_000];
+
+    let q_in = to_elem_vec::<T>(&pseudo_rand(4, n_tokens * n_q_heads * head_dim));
+    let k_in = to_elem_vec::<T>(&pseudo_rand(5, n_tokens * n_kv_heads * head_dim));
+
+    let mut want_q: Vec<f32> = q_in.iter().map(|v| v.to_f32()).collect();
+    let mut want_k: Vec<f32> = k_in.iter().map(|v| v.to_f32()).collect();
+
+    for (t, &pos) in positions.iter().enumerate() {
+        for p in 0..half {
+            let inv_freq = (theta as f64).powf(-2.0 * (p as f64) / (head_dim as f64));
+            let (sin, cos) = ((pos as f64) * inv_freq).sin_cos();
+            let (sin, cos) = (sin as f32, cos as f32);
+            for h in 0..n_q_heads {
+                let base = (t * n_q_heads + h) * head_dim;
+                let lo = want_q[base + p];
+                let hi = want_q[base + p + half];
+                want_q[base + p] = lo * cos - hi * sin;
+                want_q[base + p + half] = hi * cos + lo * sin;
+            }
+            for kh in 0..n_kv_heads {
+                let base = (t * n_kv_heads + kh) * head_dim;
+                let lo = want_k[base + p];
+                let hi = want_k[base + p + half];
+                want_k[base + p] = lo * cos - hi * sin;
+                want_k[base + p + half] = hi * cos + lo * sin;
+            }
+        }
+    }
+
+    let mut q_dev = DeviceBuffer::from_host(stream, &q_in)?;
+    let mut k_dev = DeviceBuffer::from_host(stream, &k_in)?;
+    let
+<|im_end|>

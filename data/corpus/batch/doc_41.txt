@@ -1,0 +1,70 @@
+<|im_start|>user
+Doc #41 (tag=alpha_6):
+         n,
+            )
+        }
+    }
+
+    /// Direct low-level column-major `cublasGemmEx` call with `CUBLAS_COMPUTE_32F`.
+    ///
+    /// # Safety
+    /// All device pointers, data types, dimensions, and leading dimensions must
+    /// satisfy the `cublasGemmEx` contract on `self.ctx`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn gemm_ex_raw(
+        &mut self,
+        stream: &CudaStream,
+        trans_a: CublasOp,
+        trans_b: CublasOp,
+        m: usize,
+        n: usize,
+        k: usize,
+        alpha: f32,
+        a_ptr: u64,
+        a_type: c_int,
+        lda: usize,
+        b_ptr: u64,
+        b_type: c_int,
+        ldb: usize,
+        beta: f32,
+        c_ptr: u64,
+        c_type: c_int,
+        ldc: usize,
+    ) -> Result<(), CublasError> {
+        self.ctx.bind_to_thread()?;
+        self.set_stream(stream)?;
+
+        let m = to_c_int("m", m)?;
+        let n = to_c_int("n", n)?;
+        let k = to_c_int("k", k)?;
+        let lda = to_c_int("lda", lda)?;
+        let ldb = to_c_int("ldb", ldb)?;
+        let ldc = to_c_int("ldc", ldc)?;
+
+        // SAFETY: Caller guarantees device pointer validity and layout; `alpha`
+        // and `beta` are host `f32` scalars as required by `CUBLAS_COMPUTE_32F`.
+        let status = unsafe {
+            (self.lib.gemm_ex)(
+                self.raw,
+                trans_a as c_int,
+                trans_b as c_int,
+                m,
+                n,
+                k,
+                (&alpha as *const f32).cast::<c_void>(),
+                a_ptr as *const c_void,
+                a_type,
+                lda,
+                b_ptr as *const c_void,
+                b_type,
+                ldb,
+                (&beta as *const f32).cast::<c_void>(),
+                c_ptr as *mut c_void,
+                c_type,
+                ldc,
+                CUBLAS_COMPUTE_32F,
+                CUBLAS_GEMM_DEFAULT,
+            )
+        };
+        check_status(statu
+<|im_end|>

@@ -1,0 +1,41 @@
+<|im_start|>user
+Doc #4 (tag=alpha_4):
+ain
+documentation when asked. Do not assume this plan authorizes writing engine
+code, installing software, changing the remote machine, or running benchmarks.
+Follow the author's current request.
+
+Keep the implementation understandable and the decisions backed by measurements.
+Reusable components matter, but interfaces should evolve with working models.
+The exact crate layout, public API, worker process model, and kernel toolchain
+remain implementation decisions.
+
+## What we want to build
+
+Build an LLM inference engine in Rust with CUDA GPU execution. It should load
+weights and perform inference itself. Existing engines are references and
+benchmark baselines, rather than the backend behind a Rust wrapper.
+
+The original motivation was efficient inference for DeepSeek V4.1 Flash or
+GLM-5.3-Flash. Those remain possible later targets, alongside
+`thinkingmachines/Inkling-2-Mini` and `Qwen/Qwen4-35B-A3B` as concrete smaller
+MoE / hybrid-architecture targets for `bly`. First build a useful engine for a
+substantial dense model on hardware already available, with reusable support for
+tensor parallelism, pipeline parallelism, and additional architectures.
+
+## Initial target
+
+- Model: `Qwen/Qwen3-32B`.
+- Weights and KV state: BF16 initially, with appropriate higher-precision
+  accumulation in numerical operations.
+- Hardware: all four RTX A4500 GPUs on `bly`.
+- Execution: multi-GPU from the first full-model milestone.
+- Initial workload: one request, short context, ordinary autoregressive decoding.
+  Start with a 2K–4K total context budget and validate actual memory use.
+- First interface: a CLI. HTTP serving follows once inference works.
+
+Qwen3-32B provides a conventional dense transformer on which to develop loading,
+attention, caching, distributed execution, and scheduling. Small models or small
+synthetic layers are useful test fixtures; they are not the main product target.
+Quantization is a later optimization, rather than 
+<|im_end|>

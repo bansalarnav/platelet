@@ -1,0 +1,69 @@
+<|im_start|>user
+Doc #33 (tag=alpha_5):
+          inv_rms = smem.read();
+        }
+
+        c = idx;
+        while c < hidden_dim {
+            unsafe {
+                *out.get_unchecked_mut((block_id * hidden_dim + c) as usize) = T::from_f32(
+                    (x[(block_id * hidden_dim + c) as usize].to_f32() * inv_rms)
+                        * weight[c as usize].to_f32(),
+                );
+                c += block_dim;
+            }
+        }
+    }
+}
+
+
+// === src/kernels/rope.rs ===
+use cuda_device::cuda_module;
+
+#[cuda_module]
+#[allow(clippy::too_many_arguments)]
+pub mod gpu {
+    use cuda_device::{DisjointSlice, kernel, launch_bounds, launch_contract, thread};
+
+    use crate::{dtype::FloatElem, kernels::device_ops::rope::rope_neox_pair};
+
+    #[kernel]
+    #[launch_bounds(1024)]
+    #[launch_contract(
+        domain = 2,
+        dynamic_shared = 0,
+        requires = (
+            head_dim > 0,
+            positions.len() >= n_tokens,
+            q.len() >= n_tokens * n_q_heads * head_dim,
+            k.len() >= n_tokens * n_kv_heads * head_dim,
+        ),
+    )]
+    pub fn rope_neox<T: FloatElem>(
+        q: DisjointSlice<T, thread::Index2D<1>>,
+        k: DisjointSlice<T, thread::Index2D<1>>,
+        positions: &[i64],
+        n_tokens: u32,
+        n_q_heads: u32,
+        n_kv_heads: u32,
+        head_dim: u32,
+        theta: f32,
+    ) {
+        let token = thread::blockIdx_x() as usize;
+        let head = thread::blockIdx_y() as usize;
+        let pair = thread::threadIdx_x() as usize;
+
+        let hd = head_dim as usize;
+        let half = hd / 2;
+        let n_q = n_q_heads as usize;
+        let n_kv = n_kv_heads as usize;
+        if token >= n_tokens as usize || head >= n_q + n_kv || pair >= half {
+            return;
+        }
+
+        let Some(&pos) = positions.get(token) else {
+            return;
+        };
+        let inv_freq = (theta as f64).powf(-2.0 * (pair as f64) / (hd as f64));
+        let (sin, cos) = ((pos as f64) * inv_fre
+<|im_end|>

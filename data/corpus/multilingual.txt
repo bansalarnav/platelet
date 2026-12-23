@@ -1,0 +1,441 @@
+### Section 0
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 1
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 2
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 3
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 4
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 5
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 6
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 7
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 8
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 9
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 10
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 11
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 12
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 13
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 14
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 15
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 16
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 17
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 18
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 19
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>
+### Section 20
+English prose with contractions: I'm sure they've seen what we'll do; it's not what she'd expect. DON'T, WON'T, I'LL, YOU'RE, THEY'VE!
+Numbers & dates: 2026-12-22 23:19:07.123456789, pi=3.14159265358979323846, 0xDEADBEEF, 1,234,567.89.
+简体中文：通义千问（Qwen3-30B-A3B）是一个混合专家大语言模型，具有极高的推理效率与多语言理解能力。我们需要确保分词器在中文、代码和特殊标记上达到100%一致。
+繁體中文：高效能分詞器在大型語言模型推論與訓練管線中扮演關鍵角色，尤其在低延遲伺服器場景。
+日本語：高速なバイトペア符号化（BPE）トークナイザーをBlood言語で実装し、Hugging Faceのtokenizersやfastokensとベンチマーク比較を行います。カタカナ、ひらがな、漢字、半角123！
+한국어: 빠르고 정확한 토크나이저 구현은 대규모 언어 모델의 첫 토큰 지연 시간(TTFT)을 크게 줄여줍니다.
+Français & Deutsch & Español: café, naïve, résumé, über, Straße, Größe, niño, corazón, ¿Cómo estás? ¡Increíble!
+Русский & Ελληνικά & العربية: Привет, мир! Быстрый токенизатор. Καλημέρα κόσμε! مرحبا بالعالم، هذا اختبار للترميز.
+Emoji & symbols: 🚀🔥⚡🦀🩸👨‍👩‍👧‍👦🎉✨ -> != === <= >= && || :: ... [a..b] {x: 42}
+Whitespace edge cases:    
+		   
+  leading  and   trailing   
+   end
+<|im_start|>assistant
+<think>
+<tool_call>
+{"name": "bench", "args": {"n": 1000}}
+</tool_call>
+</think>
+Done!<|im_end|>

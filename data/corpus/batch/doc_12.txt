@@ -1,0 +1,37 @@
+<|im_start|>user
+Doc #12 (tag=alpha_5):
+-only decoding first; multimodal (image/video) inputs and the built-in
+  Multi-Token Prediction (MTP) drafter follow once text inference is validated.
+
+Pursue quantization, prefix reuse, session persistence, CUDA graphs, kernel
+fusion, megakernels, speculative decoding, and offloading as measurements
+justify them. Select actual weight formats and later models when reaching those
+milestones; their tooling and availability may change.
+
+## Correctness and performance principles
+
+- Plausible generated text is not a correctness test. Compare token IDs,
+  intermediate states, logits, and cached versus full-prefix execution.
+- Account for legitimate floating-point differences between execution layouts.
+  Investigate deviations rather than requiring universal bitwise equality.
+- Give distributed operations deterministic ordering; a request abort must not
+  leave another rank waiting forever in a collective.
+- Keep model weights, state, scratch space, and communication buffers in explicit
+  per-GPU budgets. Aggregate VRAM is not one automatic allocation pool.
+- Compare equivalent prompts, output lengths, precision, cache settings, and
+  concurrency. Separate kernel timings from end-to-end serving measurements.
+- Record temperature and clock behavior on the shared machine. Repeat tests only
+  when a change or unresolved uncertainty calls for them.
+
+## Lessons from other projects
+
+- [vLLM](https://github.com/vllm-project/vllm) and
+  [SGLang](https://github.com/sgl-project/sglang): reusable parallel layers,
+  model-aware checkpoint loading, explicit stage boundaries, and scheduling
+  outside the model implementation.
+- [DS4 / DwarfStar](https://github.com/antirez/ds4): narrow model support,
+  co-designed weight formats and kernels, selective quantization, and bounded
+  expert caching for local hardware.
+- [DeepInfer](https://github.com/deepseek-ai/DeepInfer): model-specific execution
+  optimizations, scheduling overlap, reproduc
+<|im_end|>

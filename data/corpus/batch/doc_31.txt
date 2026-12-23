@@ -1,0 +1,80 @@
+<|im_start|>user
+Doc #31 (tag=alpha_3):
+ + lo_f * sin;
+
+    (T::from_f32(new_lo), T::from_f32(new_hi))
+}
+
+
+// === src/kernels/device_ops/swiglu.rs ===
+use cuda_device::device;
+
+use crate::dtype::FloatElem;
+
+#[device]
+pub fn swiglu_elem<T: FloatElem>(gate: T, up: T) -> T {
+    let g = gate.to_f32();
+    let silu = g / (1.0f32 + (-g).exp());
+    T::from_f32(silu * up.to_f32())
+}
+
+
+// === src/kernels/elemwise.rs ===
+use cuda_device::cuda_module;
+
+#[cuda_module]
+pub mod gpu {
+    use cuda_device::{DisjointSlice, kernel, launch_bounds, launch_contract, thread};
+
+    use crate::{dtype::FloatElem, kernels::device_ops::elemwise::add_elem};
+
+    #[kernel]
+    #[launch_bounds(1024)]
+    #[launch_contract(
+        domain = 1,
+        dynamic_shared = 0,
+        requires = (dst.len() == src.len()),
+    )]
+    pub fn add_inplace<T: FloatElem>(mut dst: DisjointSlice<T>, src: &[T]) {
+        let idx = thread::index_1d();
+        let i = idx.get();
+        if let Some(dst_elem) = dst.get_mut(idx) {
+            *dst_elem = add_elem(*dst_elem, src[i]);
+        }
+    }
+}
+
+
+// === src/kernels/mod.rs ===
+pub mod attention;
+pub mod device_ops;
+pub mod elemwise;
+pub mod rmsnorm;
+pub mod rope;
+pub mod swiglu;
+
+use std::sync::Arc;
+
+use cuda_core::{CudaContext, CudaModule};
+use cuda_host::EmbeddedModuleError;
+
+/// Load this crate's embedded `cuda-oxide` PTX/cubin bundle once for `ctx`.
+///
+/// Consumers bind only the individual kernel modules they need via
+/// `<kernel_mod>::gpu::from_module(Arc::clone(&module))`.
+pub fn load_module(ctx: &Arc<CudaContext>) -> Result<Arc<CudaModule>, EmbeddedModuleError> {
+    // SAFETY: All kernel modules in this crate are compiled from this binary's
+    // own `cuda-oxide` artifact bundle and match their declared contracts.
+    Ok(Arc::clone(unsafe { elemwise::gpu::load(ctx)? }.as_cuda_module()))
+}
+
+
+// === src/kernels/rmsnorm.rs ===
+use cuda_device::cuda_module;
+
+#[cuda_module]
+pub mod gpu {
+
+    use cuda_device::{
+        DisjointSlice, SharedAr
+<|im_end|>

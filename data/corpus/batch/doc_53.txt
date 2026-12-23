@@ -1,0 +1,55 @@
+<|im_start|>user
+Doc #53 (tag=alpha_4):
+
+                        return Err("incomplete concurrent batch".into());
+                    }
+                    tokens
+                } else {
+                    burst(&mut primary, &batch, n)?
+                };
+                let seconds = start.elapsed().as_secs_f64();
+                if trial == 0 {
+                    continue;
+                }
+                let baseline = reference.get_or_insert_with(|| out.clone());
+                let diff = out
+                    .iter()
+                    .flatten()
+                    .zip(baseline.iter().flatten())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                if matches!(name, "split" | "dual") && diff != 0 {
+                    return Err(format!("unexpected lane mismatch {name} {point}: {diff}"));
+                }
+                if name == "dual_pp" && four_reference.as_ref() != Some(&out) {
+                    return Err(format!("four-microbatch mismatch at {point}"));
+                }
+                if rows != 0 && *serial.get_or_insert_with(|| out.clone()) != out {
+                    return Err(format!("tiled result mismatch {name} {point}"));
+                }
+                println!(
+                    "{mode},{point},{output},{trial},{name},{seconds:.6},{:.3},{diff}",
+                    units as f64 / seconds
+                );
+            }
+            if trial != 0 {
+                schedules.reverse();
+            }
+        }
+    }
+    Ok(())
+}
+
+
+// === benchmarks/rust-tp2-pp2-engine/comparison/paired.rs ===
+//! Matched TP2+PP2 trials. Both schedules use the same tuning and graph cache.
+use chug::distributed::topology::ParallelConfig;
+use chug::engine::pipeline::PipelineEngine;
+use std::path::Path;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().collect();
+    let model = Path::new(&args[1]);
+    let prefill = match args[2].as_str() {
+        "prefi
+<|im_end|>

@@ -1,0 +1,43 @@
+<|im_start|>user
+Doc #45 (tag=alpha_3):
+
+                } else {
+                    engine.serve(rx, cap, refill)?
+                };
+                producer.join().unwrap();
+                let mut first = vec![];
+                let mut last = vec![];
+                let mut end = t;
+                let mut output = vec![];
+                for (reader, (_, limit, due)) in readers.into_iter().zip(&jobs) {
+                    let tokens = reader.into_iter().collect::<Result<Vec<_>, _>>()?;
+                    assert_eq!(tokens.len(), *limit);
+                    assert!(tokens.last().unwrap().last);
+                    let at = tokens.last().unwrap().at;
+                    end = end.max(at);
+                    first.push(tokens[0].at.duration_since(t + *due).as_secs_f64() * 1000.);
+                    last.push(at.duration_since(t + *due).as_secs_f64() * 1000.);
+                    output.push(tokens.iter().map(|tok| tok.id).collect::<Vec<_>>());
+                }
+                let secs = end.duration_since(t).as_secs_f64();
+                let rate = output.iter().map(Vec::len).sum::<usize>() as f64 / secs;
+                let line = format!(
+                    "{load},{rep},{refill},{rate:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{:.2},{}",
+                    secs * 1000.,
+                    quantile(first.clone(), 0.5),
+                    quantile(first, 0.95),
+                    quantile(last.clone(), 0.5),
+                    quantile(last, 0.95),
+                    stats.admitted,
+                    stats.replacements,
+                    stats.decode_rows as f64 / stats.decode_steps as f64,
+                    stats.max_rows
+                );
+                results.push((refill, line, output));
+            }
+            let d = diff(&results[0].2, &results[1].2);
+            if check {
+                eprintln!("{load} fresh vs recycled differences {d}");
+                if d != 0 {
+                    return Err("KV reuse discrepancy"
+<|im_end|>

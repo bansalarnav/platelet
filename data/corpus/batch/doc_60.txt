@@ -1,0 +1,47 @@
+<|im_start|>user
+Doc #60 (tag=alpha_4):
+REEMENT", 0)? != 0 && live == 0 {
+        if trace.is_some() {
+            return Err("agreement uses untimed fixed bursts".into());
+        }
+        return agreement::check(&mut engine, &jobs, &text, &modes, chunk);
+    }
+    if live > 0 {
+        return serving::benchmark(&mut engine, &jobs, &text, &modes, reps, chunk, live);
+    }
+    let workload = text.name();
+    let mut cache = Vec::new();
+    // Warm all shapes before enabling CUPTI. The decode graph key includes the mode.
+    for &(c, n, _) in &jobs {
+        let input = text.prompts(c, n)?;
+        for &mode in &modes {
+            set_mode(&mut engine, mode, chunk)?;
+            engine.generate_batch(&input, 5.min(len - n), false)?;
+        }
+        cache.push(input);
+    }
+    if let Some(t) = &trace {
+        unsafe {
+            (t.activity)(1);
+        }
+    }
+    println!(
+        "tp,pp,chunk,c,prompt,output,rep,mode,rate,ms,first50_ms,first_last_ms,decode_interval_ms,last50_ms,diff_tokens,diff_requests,start_ns,end_ns,workload,input_tokens,diff_first,hash,repeat_diff,tpot50_ms,tpot95_ms,first95_ms,last95_ms,kv_budget"
+    );
+    for (&(c, n, out), input) in jobs.iter().zip(&cache) {
+        let mut reference = None;
+        let mut order = modes.clone();
+        let tokens: usize = input.iter().map(Vec::len).sum();
+        let mut hashes = std::collections::HashMap::new();
+        for rep in 0..reps {
+            for &mode in &order {
+                set_mode(&mut engine, mode, chunk)?;
+                let start = trace.as_ref().map_or(0, Trace::now);
+                let r = engine.generate_batch(input, out, false)?;
+                let end = trace.as_ref().map_or(0, Trace::now);
+                assert_eq!(r.total_output_tokens, c * out);
+                assert!(r.output_tokens.iter().all(|row| row.len() == out));
+                let (dt, dr) = diff(
+                    reference.get_or_insert_with(|| r.output_tokens.clone()),
+                    
+<|im_end|>

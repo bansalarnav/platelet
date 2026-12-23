@@ -1,0 +1,57 @@
+<|im_start|>user
+Doc #50 (tag=alpha_1):
+eps {
+            let first = trial % 2 == 0 && trial != 0;
+            for balance in [first, !first] {
+                engine.set_balance_prefill(balance);
+                let result = engine.generate_batch(
+                    &requests,
+                    if trial == 0 { 4.min(output) } else { output },
+                    false,
+                )?;
+                if trial == 0 {
+                    continue;
+                }
+                let baseline = reference.get_or_insert_with(|| result.output_tokens.clone());
+                let diff = baseline
+                    .iter()
+                    .flatten()
+                    .zip(result.output_tokens.iter().flatten())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                let mean = |len| {
+                    requests
+                        .iter()
+                        .zip(&result.ttft_ms)
+                        .filter(|(p, _)| p.len() == len)
+                        .map(|(_, t)| *t)
+                        .sum::<f64>()
+                        / half as f64
+                };
+                println!(
+                    "{order},{count},{output},{trial},{balance},{:.3},{:.3},{:.3},{diff}",
+                    result.aggregate_output_tok_s,
+                    mean(128),
+                    mean(512)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    let [_, model, mode, points, output, reps] = args.as_slice() else {
+        return Err(
+            "usage: overlap MODEL pp|mixed|order|tp2|tp4|tp4-decode|tp4-only POINTS OUTPUT REPS"
+                .into(),
+        );
+    };
+    let points: Vec<usize> = points
+        .split(',')
+        .map(|x| x.parse().map_err(|_| "bad point"))
+        .collect::<std::result::Result<_, _>>()?;
+    let output: usize = output.parse().map_err(|_| "bad output")?;
+    let reps: usize = 
+<|im_end|>

@@ -1,0 +1,68 @@
+<|im_start|>user
+Doc #42 (tag=alpha_0):
+ drop(&mut self) {
+        let _ = self.ctx.bind_to_thread();
+        // SAFETY: `self.raw` was created by `cublasCreate_v2` and is destroyed once here.
+        unsafe {
+            let _ = (self.lib.destroy)(self.raw);
+        }
+    }
+}
+
+
+// === src/runtime/mod.rs ===
+pub mod cublas;
+
+
+// === benchmarks/rust-tp2-pp2-engine/comparison/live.rs ===
+use chug::distributed::topology::ParallelConfig;
+use chug::engine::pipeline::{PipelineEngine, live::Request};
+use std::{
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn prompts(c: usize, n: usize) -> Vec<Vec<u32>> {
+    (0..c)
+        .map(|r| {
+            (0..n)
+                .map(|t| 1000 + ((r * 131 + t * 17) % 30000) as u32)
+                .collect()
+        })
+        .collect()
+}
+fn diff(a: &[Vec<u32>], b: &[Vec<u32>]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(l, r)| {
+            assert_eq!(l.len(), r.len());
+            l.iter().zip(r).filter(|(x, y)| x != y).count()
+        })
+        .sum()
+}
+fn quantile(mut times: Vec<f64>, p: f64) -> f64 {
+    times.sort_by(f64::total_cmp);
+    times[(times.len() as f64 * p).ceil() as usize - 1]
+}
+fn tp(engine: &mut PipelineEngine) -> Result<(), String> {
+    println!("requests,rep,mode,tok_s,seconds,diff_base,diff_local");
+    for c in [16, 96] {
+        let p = prompts(c, 128);
+        let mut order = ["dma", "layer-local", "layer-stream"];
+        for mode in order {
+            engine.set_boundary(mode)?;
+            engine.generate_batch(&prompts(c, 1), 4, false)?;
+        }
+        for rep in 0..3 {
+            let mut out = std::collections::HashMap::new();
+            for mode in order {
+                engine.set_boundary(mode)?;
+                let r = engine.generate_batch(&p, 32, false)?;
+                assert!(r.output_tokens.iter().all(|v| v.len() == 32));
+                out.insert(mode, r);
+            }
+            for mode in o
+<|im_end|>

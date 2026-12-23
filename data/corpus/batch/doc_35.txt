@@ -1,0 +1,81 @@
+<|im_start|>user
+Doc #35 (tag=alpha_0):
+server entrypoint for `chug`.
+//!
+//! Tokio owns the outer async layer (CLI streaming, graceful shutdown, and
+//! future HTTP/SSE serving). GPU contexts, NCCL collectives, and inference
+//! workers stay on dedicated synchronous OS threads behind channel handles.
+
+use std::error::Error;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    println!("chug ready");
+    Ok(())
+}
+
+
+// === src/runtime/cublas.rs ===
+//! Thin dynamic-loading (`libloading`) FFI wrapper around `libcublas.so.13`.
+//!
+//! Designed around row-major linear layers (`Y[M, N] = X[M, K] @ W[N, K]^T`)
+//! using FP32 accumulation (`CUBLAS_COMPUTE_32F`) on Tensor Cores.
+
+use std::ffi::{c_int, c_void};
+use std::fmt;
+use std::ptr;
+use std::sync::{Arc, OnceLock};
+
+use cuda_core::{CudaContext, CudaStream, DeviceBuffer, DriverError};
+use libloading::Library;
+
+use crate::dtype::{Bf16, F16, FloatElem};
+
+// CUDA library_types.h (`cudaDataType_t`)
+pub const CUDA_R_32F: c_int = 0;
+pub const CUDA_R_16F: c_int = 2;
+pub const CUDA_R_16BF: c_int = 14;
+
+// cublas_api.h (`cublasOperation_t`)
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CublasOp {
+    N = 0,
+    T = 1,
+    C = 2,
+}
+
+// cublas_api.h (`cublasComputeType_t`, `cublasGemmAlgo_t`)
+const CUBLAS_COMPUTE_32F: c_int = 68;
+const CUBLAS_GEMM_DEFAULT: c_int = -1;
+
+const CUBLAS_STATUS_SUCCESS: c_int = 0;
+
+/// Element types supported by `CublasHandle` with `CUBLAS_COMPUTE_32F`.
+pub trait CublasDtype: FloatElem {
+    const CUDA_DATA_TYPE: c_int;
+}
+
+impl CublasDtype for Bf16 {
+    const CUDA_DATA_TYPE: c_int = CUDA_R_16BF;
+}
+
+impl CublasDtype for F16 {
+    const CUDA_DATA_TYPE: c_int = CUDA_R_16F;
+}
+
+impl CublasDtype for f32 {
+    const CUDA_DATA_TYPE: c_int = CUDA_R_32F;
+}
+
+#[derive(Debug)]
+pub enum CublasError {
+    LibraryLoad(String),
+    Driver(DriverError),
+    Status(c_int),
+    InvalidArgs(String),
+}
+
+impl fmt::Display for CublasError {
+    fn fmt(&self, f: &mut fmt::Formatter<
+<|im_end|>

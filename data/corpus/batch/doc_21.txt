@@ -1,0 +1,59 @@
+<|im_start|>user
+Doc #21 (tag=alpha_0):
+      // count
+    c_int,         // datatype
+    c_int,         // op
+    NcclCommRaw,   // comm
+    CudaStreamRaw, // stream
+) -> c_int;
+type FnNcclSend = unsafe extern "C" fn(
+    *const c_void, // sendbuff
+    usize,         // count
+    c_int,         // datatype
+    c_int,         // peer
+    NcclCommRaw,   // comm
+    CudaStreamRaw, // stream
+) -> c_int;
+type FnNcclRecv = unsafe extern "C" fn(
+    *mut c_void,   // recvbuff
+    usize,         // count
+    c_int,         // datatype
+    c_int,         // peer
+    NcclCommRaw,   // comm
+    CudaStreamRaw, // stream
+) -> c_int;
+type FnNcclGroupStart = unsafe extern "C" fn() -> c_int;
+type FnNcclGroupEnd = unsafe extern "C" fn() -> c_int;
+type FnNcclGetErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
+
+struct NcclLib {
+    _lib: Library,
+    comm_init_all: FnNcclCommInitAll,
+    comm_destroy: FnNcclCommDestroy,
+    all_reduce: FnNcclAllReduce,
+    send: FnNcclSend,
+    recv: FnNcclRecv,
+    group_start: FnNcclGroupStart,
+    group_end: FnNcclGroupEnd,
+    get_error_string: FnNcclGetErrorString,
+}
+
+// SAFETY: Function pointers loaded from a `'static` `Library` are thread-safe to read/call.
+unsafe impl Send for NcclLib {}
+unsafe impl Sync for NcclLib {}
+
+impl NcclLib {
+    fn load() -> Result<&'static Self, NcclError> {
+        static LIB: OnceLock<Result<NcclLib, String>> = OnceLock::new();
+        let res = LIB.get_or_init(|| {
+            // SAFETY: Loading NVIDIA's `libnccl` shared object with standard C ABI symbols.
+            unsafe {
+                let lib = Library::new("libnccl.so.2")
+                    .or_else(|_| Library::new("libnccl.so"))
+                    .map_err(|e| e.to_string())?;
+                let comm_init_all = *lib
+                    .get::<FnNcclCommInitAll>(b"ncclCommInitAll\0")
+                    .map_err(|e| e.to_string())?;
+                let comm_destroy = *lib
+                    .get::<FnNcclCommDestroy>(b"ncclCommD
+<|im_end|>

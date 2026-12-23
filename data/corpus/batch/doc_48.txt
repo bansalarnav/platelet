@@ -1,0 +1,58 @@
+<|im_start|>user
+Doc #48 (tag=alpha_6):
+= diff(&r.output_tokens, &out["cut-local"].output_tokens);
+                println!(
+                    "{c},{rep},{mode},{:.3},{:.6},{:.3},{:.3},{},{d}",
+                    r.aggregate_output_tok_s,
+                    r.total_elapsed_s,
+                    quantile(r.ttft_ms.clone(), 0.5),
+                    quantile(r.tpot_ms.clone(), 0.5),
+                    diff(&r.output_tokens, &out["dma"].output_tokens)
+                );
+                if mode == "cut-decode" && r.output_tokens != out["cut-local-decode"].output_tokens
+                {
+                    return Err("decode peer output mismatch".into());
+                }
+                if mode == "cut-peer" && d != 0 {
+                    return Err("peer output mismatch".into());
+                }
+            }
+            modes.rotate_left(2);
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), String> {
+    let args: Vec<_> = std::env::args().collect();
+    if args.len() < 3 {
+        return Err("expected MODEL cut|tp|arrivals|check|send|receive".into());
+    }
+    if matches!(args[2].as_str(), "send" | "receive") {
+        if args.len() != 4 {
+            return Err("expected host:port".into());
+        }
+        return network(&args);
+    }
+    let mut engine = PipelineEngine::load(
+        Path::new(&args[1]),
+        ParallelConfig::new(2, 2, vec![0, 1, 2, 3])?,
+        if args[2] == "cut" { 256 } else { 96 },
+        if args[2] == "cut" { 160 } else { 192 },
+        512,
+    )?;
+    match args[2].as_str() {
+        "cut" => cut(&mut engine),
+        "tp" => tp(&mut engine),
+        "arrivals" => arrivals(&mut engine, false),
+        "check" => arrivals(&mut engine, true),
+        _ => Err("expected cut, tp, arrivals or check".into()),
+    }
+}
+
+
+// === benchmarks/rust-tp2-pp2-engine/comparison/overlap.rs ===
+//! Interleaved end-to-end trials on one set of resident weights.
+use chug::distributed::topology::ParallelConfig;
+use chug::engine::pip
+<|im_end|>
