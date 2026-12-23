@@ -3,7 +3,6 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
 
-use rayon::prelude::*;
 use tokenizers::{DecodeOptions, EncodeOptions};
 
 fn median(mut xs: Vec<u128>) -> u128 {
@@ -48,28 +47,103 @@ fn write_u32_le(path: &str, ids: &[u32]) {
 }
 
 fn main() {
-    let data_dir = std::env::args()
-        .nth(1)
+    let args: Vec<String> = std::env::args().collect();
+    let data_dir = args
+        .get(1)
+        .cloned()
         .unwrap_or_else(|| "../data".to_string());
-    let dump_truth = std::env::args().any(|a| a == "--dump-truth");
-
-    let tok_path = format!("{data_dir}/tokenizer.json");
+    let dump_truth = args.iter().any(|a| a == "--dump-truth");
+    let mut tok_path = format!("{data_dir}/tokenizer.json");
+    let mut truth_dir = format!("{data_dir}/truth");
+    let mut only_dump = false;
+    let mut i = 2;
+    while i < args.len() {
+        if args[i] == "--tok" && i + 1 < args.len() {
+            tok_path = args[i + 1].clone();
+            i += 2;
+        } else if args[i] == "--truth-dir" && i + 1 < args.len() {
+            truth_dir = args[i + 1].clone();
+            i += 2;
+        } else if args[i] == "--only-dump" {
+            only_dump = true;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
 
     let t0 = Instant::now();
     let hf = tokenizers::from_file(&tok_path).expect("load hf tokenizers");
     let hf_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let t0 = Instant::now();
-    let ft = fastokens::Tokenizer::from_file(Path::new(&tok_path)).expect("load fastokens");
-    let ft_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-    println!(
-        "Loaded Qwen3-30B tokenizer.json: hf-tokenizers={:.1}ms, fastokens={:.1}ms",
-        hf_load_ms, ft_load_ms
-    );
-
     let enc_opts = EncodeOptions::default();
     let dec_opts = DecodeOptions::keep_specials();
+
+    if only_dump {
+        fs::create_dir_all(&truth_dir).unwrap();
+        let edge_raw = fs::read_to_string(format!("{data_dir}/corpus/edge_cases.json")).unwrap();
+        let edges: Vec<String> = serde_json::from_str(&edge_raw).unwrap();
+        let mut edge_truth: Vec<Vec<u32>> = Vec::with_capacity(edges.len());
+        for s in &edges {
+            let hf_ids = hf.encode(s.as_str(), &enc_opts).wait().unwrap()[0]
+                .ids()
+                .to_vec();
+            edge_truth.push(hf_ids);
+        }
+        fs::write(
+            format!("{truth_dir}/edge_cases_truth.json"),
+            serde_json::to_string(&edge_truth).unwrap(),
+        )
+        .unwrap();
+        for name in ["short_prompt", "medium_code", "long_context", "multilingual"] {
+            let text = fs::read_to_string(format!("{data_dir}/corpus/{name}.txt")).unwrap();
+            let hf_ids = hf.encode(text.as_str(), &enc_opts).wait().unwrap()[0]
+                .ids()
+                .to_vec();
+            write_u32_le(&format!("{truth_dir}/{name}.u32"), &hf_ids);
+            if name == "long_context" {
+                let hf_dec = hf.decode(&hf_ids, &dec_opts).unwrap();
+                fs::write(format!("{truth_dir}/decode_long.txt"), hf_dec).unwrap();
+            }
+        }
+        println!("Dumped HF truth for {tok_path} -> {truth_dir} (load={hf_load_ms:.1}ms)");
+        return;
+    }
+
+    let t0 = Instant::now();
+    let ft_opt = match fastokens::Tokenizer::from_file(Path::new(&tok_path)) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            println!("fastokens: UNSUPPORTED ({:?})", e);
+            None
+        }
+    };
+    let ft_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    if ft_opt.is_none() {
+        println!("Loaded {tok_path}: hf-tokenizers={:.1}ms, fastokens=UNSUPPORTED", hf_load_ms);
+        let long_text = fs::read_to_string(format!("{data_dir}/corpus/long_context.txt")).unwrap();
+        let hf_ids = hf.encode(long_text.as_str(), &enc_opts).wait().unwrap()[0].ids().to_vec();
+        let (hf_med, _, _) = bench_single(5, 11, 3, || {
+            let e = hf.encode(long_text.as_str(), &enc_opts).wait().unwrap();
+            e[0].ids().len()
+        });
+        let (hf_dec_med, _, _) = bench_single(10, 15, 20, || {
+            let s = hf.decode(&hf_ids, &dec_opts).unwrap();
+            s.len()
+        });
+        let hf_mbs = (long_text.len() as f64) / (hf_med * 1e-9) / 1e6;
+        let hf_dec_mbs = (long_text.len() as f64) / (hf_dec_med * 1e-9) / 1e6;
+        println!("long_context        {:>9} {:>8} | {:>10.1} MB/s | fastokens=UNSUPPORTED", long_text.len(), hf_ids.len(), hf_mbs);
+        println!("decode_long         {:>9} {:>8} | {:>10.1} MB/s | fastokens=UNSUPPORTED", long_text.len(), hf_ids.len(), hf_dec_mbs);
+        return;
+    }
+    let ft = ft_opt.unwrap();
+
+    println!(
+        "Loaded {tok_path}: hf-tokenizers={:.1}ms, fastokens={:.1}ms",
+        hf_load_ms, ft_load_ms
+    );
 
     let corpora = [
         ("short_prompt", format!("{data_dir}/corpus/short_prompt.txt"), 2000usize, 15usize, 1000usize),
@@ -78,7 +152,6 @@ fn main() {
         ("multilingual", format!("{data_dir}/corpus/multilingual.txt"), 20usize, 15usize, 10usize),
     ];
 
-    let truth_dir = format!("{data_dir}/truth");
     if dump_truth {
         fs::create_dir_all(&truth_dir).unwrap();
     }

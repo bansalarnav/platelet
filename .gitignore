@@ -1,5 +1,6 @@
 # Build artifacts
 **/target/
+blood-tok/qwen3_tok
 .blood/
 *.profraw
 *.profdata

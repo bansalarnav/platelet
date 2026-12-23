@@ -159,8 +159,133 @@ fn run_cold_bench(
     print_bench_row(name, data.len(), last_toks, median_u64(mut times))
 }
 
+fn verify_one_model(
+    name: str,
+    tok_path: str,
+    truth_dir: str,
+    edges: [str],
+    short_data: [u8],
+    med_data: [u8],
+    long_data: [u8],
+    multi_data: [u8],
+) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { LoadError } {
+    let t0 = std.perf.now_ns()
+    let tok = Tokenizer.from_file(tok_path)?
+    let load_ms = (std.perf.now_ns() - t0).to_f64() / 1e6
+    let load_s = fmt_f1(load_ms)
+
+    let truth_raw = std.sys.Fs.read_text("$truth_dir/edge_cases_truth.json") catch { _ => fail LoadError { msg: "read $truth_dir/edge_cases_truth.json" } }
+    let truths: Vec<Vec<u32>> = std.json.decode(truth_raw) catch { _ => fail LoadError { msg: "decode $truth_dir/edge_cases_truth.json" } }
+    let short_truth = read_u32_file("$truth_dir/short_prompt.u32")?
+    let med_truth = read_u32_file("$truth_dir/medium_code.u32")?
+    let long_truth = read_u32_file("$truth_dir/long_context.u32")?
+    let multi_truth = read_u32_file("$truth_dir/multilingual.u32")?
+
+    let sess = Session.new()
+    let edge_bad: u64 = 0u64
+    for i in 0u64..edges.len() {
+        let g1 = tok.encode(edges[i])
+        let g2 = tok.encode_with_session(edges[i], mut sess)
+        let g3 = tok.encode_with_session(edges[i], mut sess)
+        if !verify_ids("$name:edge_cold#$i", g1, truths[i])
+            || !verify_ids("$name:edge_sess#$i", g2, truths[i])
+            || !verify_ids("$name:edge_warm#$i", g3, truths[i]) {
+            edge_bad += 1u64
+            if edge_bad >= 5u64 { break }
+        }
+    }
+
+    let ok = edge_bad == 0u64
+        && verify_ids("$name:short_cold", tok.encode(short_data), short_truth)
+        && verify_ids("$name:med_cold", tok.encode(med_data), med_truth)
+        && verify_ids("$name:long_cold", tok.encode(long_data), long_truth)
+        && verify_ids("$name:multi_cold", tok.encode(multi_data), multi_truth)
+        && verify_ids("$name:short_sess", tok.encode_with_session(short_data, mut sess), short_truth)
+        && verify_ids("$name:med_sess", tok.encode_with_session(med_data, mut sess), med_truth)
+        && verify_ids("$name:long_sess", tok.encode_with_session(long_data, mut sess), long_truth)
+        && verify_ids("$name:multi_sess", tok.encode_with_session(multi_data, mut sess), multi_truth)
+        && verify_ids("$name:long_warm", tok.encode_with_session(long_data, mut sess), long_truth)
+
+    let dec_got = tok.decode_bytes(long_truth)
+    let dec_want = if name == "qwen3      " {
+        let copy = Vec.with_capacity_u8(long_data.len())
+        copy.push_bytes(long_data)
+        copy
+    } else {
+        std.sys.Fs.read("$truth_dir/decode_long.txt") catch { _ => fail LoadError { msg: "read $truth_dir/decode_long.txt" } }
+    }
+    let ok_dec = std.bytes.eq(dec_got, dec_want)
+    if !ok_dec {
+        let gl = dec_got.len()
+        let wl = dec_want.len()
+        out_str("  DECODE MISMATCH $name: got_len=$gl want_len=$wl\n")
+    }
+
+    if !ok || !ok_dec {
+        out_str("FAIL  $name  load=${load_s}ms  vocab=${tok.vocab_size}  mode=${tok.pretok_mode}\n")
+        return false
+    }
+
+    // Measure warm long_context & decode_long throughput
+    let last_t: u64 = 0u64
+    for _ in 0u64..3u64 {
+        last_t = tok.encode_with_session(long_data, mut sess).len().black_box()
+    }
+    let ltimes: Vec<u64> = Vec.with_capacity(7u64)
+    for _ in 0u64..7u64 {
+        let ts = std.perf.now_ns()
+        for _ in 0u64..3u64 {
+            last_t = tok.encode_with_session(long_data, mut sess).len().black_box()
+        }
+        ltimes.push((std.perf.now_ns() - ts) / 3u64)
+    }
+    let lmed = median_u64(mut ltimes)
+    let lmbs = fmt_f1(long_data.len().to_f64() / (lmed.to_f64() * 1e-9) / 1e6)
+
+    let dtimes: Vec<u64> = Vec.with_capacity(9u64)
+    for _ in 0u64..9u64 {
+        let ts = std.perf.now_ns()
+        for _ in 0u64..10u64 {
+            let s = tok.decode(long_truth)
+            last_t = s.len().black_box()
+        }
+        dtimes.push((std.perf.now_ns() - ts) / 10u64)
+    }
+    let dmed = median_u64(mut dtimes)
+    let dmbs = fmt_f1(long_data.len().to_f64() / (dmed.to_f64() * 1e-9) / 1e6)
+
+    out_str("PASS  $name  load=${load_s}ms  vocab=${tok.vocab_size}  merges=${tok.merge_count}  long=${lmbs} MB/s  decode=${dmbs} MB/s  (100% parity)\n")
+    let _ = last_t
+    true
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { LoadError } {
     let args = std.os.args()
+    if args.len() > 0u64 && args[0u64] == "--verify-all" {
+        let data_dir = if args.len() > 1u64 { args[1u64] } else { "../data" }
+        let edge_raw = std.sys.Fs.read_text("$data_dir/corpus/edge_cases.json") catch { _ => fail LoadError { msg: "read edge_cases.json" } }
+        let edges: Vec<str> = std.json.decode(edge_raw) catch { _ => fail LoadError { msg: "decode edge_cases.json" } }
+        let short_data = std.sys.Fs.read("$data_dir/corpus/short_prompt.txt") catch { _ => fail LoadError { msg: "read short" } }
+        let med_data = std.sys.Fs.read("$data_dir/corpus/medium_code.txt") catch { _ => fail LoadError { msg: "read med" } }
+        let long_data = std.sys.Fs.read("$data_dir/corpus/long_context.txt") catch { _ => fail LoadError { msg: "read long" } }
+        let multi_data = std.sys.Fs.read("$data_dir/corpus/multilingual.txt") catch { _ => fail LoadError { msg: "read multi" } }
+
+        out_str("=== General-Purpose Blood Tokenizer: 7-Model 100% Parity & Speed Suite ===\n")
+        let all_ok = true
+        if !verify_one_model("qwen3      ", "$data_dir/tokenizer.json", "$data_dir/truth", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if !verify_one_model("llama3     ", "$data_dir/models/llama3.json", "$data_dir/models/truth/llama3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if !verify_one_model("gpt2       ", "$data_dir/models/gpt2.json", "$data_dir/models/truth/gpt2", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if !verify_one_model("gpt4o      ", "$data_dir/models/gpt4o.json", "$data_dir/models/truth/gpt4o", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if !verify_one_model("deepseek_v3", "$data_dir/models/deepseek_v3.json", "$data_dir/models/truth/deepseek_v3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if !verify_one_model("mistral_v3 ", "$data_dir/models/mistral_v3.json", "$data_dir/models/truth/mistral_v3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if !verify_one_model("gemma2     ", "$data_dir/models/gemma2.json", "$data_dir/models/truth/gemma2", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        if all_ok {
+            out_str("\nALL 7 MODELS PASSED 100.00% EXACT PARITY (encode + session + warm + decode)!\n")
+            return 0u8
+        }
+        return 1u8
+    }
+
     let data_dir = if args.len() > 0u64 { args[0u64] } else { "../data" }
     let do_diag = args.len() > 1u64 && args[1u64] == "--diag"
 

@@ -1,0 +1,597 @@
+namespace qwen3_tok
+
+// Clean pure-Blood Unicode backtracking regex engine for arbitrary unseen BPE `Split(Regex)` patterns!
+// Supports: literals, `.`, `\r\n\t\f\v\xXX\uXXXX\u{XXXX}`, `\s\S\d\D\w\W`, `\p{L,Lu,Ll,Lt,Lm,Lo,M,N,P,S,Z}`, `\P{...}`,
+// `[...]` / `[^...]` character classes with ranges & properties, `|`, `(...)`, `(?:...)`, `(?i:...)`, `(?!...)`,
+// and quantifiers `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (greedy & lazy).
+
+const RX_EMPTY: u8 = 0u8
+const RX_LIT: u8 = 1u8
+const RX_ANY: u8 = 2u8
+const RX_CLASS: u8 = 3u8
+const RX_SEQ: u8 = 4u8
+const RX_ALT: u8 = 5u8
+const RX_REP: u8 = 6u8
+const RX_NEG_LA: u8 = 7u8
+
+// CharClass item kinds
+const CC_RANGE: u8 = 0u8
+const CC_PROP: u8 = 1u8
+
+// Built-in Unicode property IDs (bit-flag or enum)
+const PROP_L: u8 = 1u8
+const PROP_LU: u8 = 2u8
+const PROP_LL: u8 = 3u8
+const PROP_LT: u8 = 4u8
+const PROP_LM: u8 = 5u8
+const PROP_LO: u8 = 6u8
+const PROP_M: u8 = 7u8
+const PROP_N: u8 = 8u8
+const PROP_P: u8 = 9u8
+const PROP_S: u8 = 10u8
+const PROP_Z: u8 = 11u8
+const PROP_SPACE: u8 = 12u8
+const PROP_DIGIT: u8 = 13u8
+const PROP_WORD: u8 = 14u8
+
+@derive(Copy)
+pub struct CcItem {
+    pub kind: u8,
+    pub lo: u32,
+    pub hi: u32,
+    pub neg: bool,
+}
+
+pub struct CharClass {
+    pub neg: bool,
+    pub ci: bool,
+    pub items: Vec<CcItem>,
+}
+
+pub struct RxNode {
+    pub kind: u8,
+    pub cp: u32,
+    pub ci: bool,
+    pub cls_idx: u64,
+    pub a: u64,
+    pub b: u64,
+    pub min_r: u64,
+    pub max_r: u64,
+    pub lazy: bool,
+    pub children: Vec<u64>,
+}
+
+pub struct RegexProg {
+    pub nodes: Vec<RxNode>,
+    pub classes: Vec<CharClass>,
+    pub root: u64,
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn decode_utf8_cp(data: [u8], pos: u64, end: u64) -> (u32, u64) {
+    let b0 = data[pos]
+    if b0 < 128u8 {
+        return (b0.to_u32(), 1u64)
+    }
+    if b0 < 224u8 && pos + 1u64 < end {
+        let cp = ((b0 & 31u8).to_u32() << 6u32) | (data[pos + 1u64] & 63u8).to_u32()
+        return (cp, 2u64)
+    }
+    if b0 < 240u8 && pos + 2u64 < end {
+        let cp = ((b0 & 15u8).to_u32() << 12u32)
+            | ((data[pos + 1u64] & 63u8).to_u32() << 6u32)
+            | (data[pos + 2u64] & 63u8).to_u32()
+        return (cp, 3u64)
+    }
+    if pos + 3u64 < end {
+        let cp = ((b0 & 7u8).to_u32() << 18u32)
+            | ((data[pos + 1u64] & 63u8).to_u32() << 12u32)
+            | ((data[pos + 2u64] & 63u8).to_u32() << 6u32)
+            | (data[pos + 3u64] & 63u8).to_u32()
+        return (cp, 4u64)
+    }
+    (b0.to_u32(), 1u64)
+}
+
+@inline(always)
+fn ascii_lower_cp(cp: u32) -> u32 {
+    if cp >= 65u32 && cp <= 90u32 { cp + 32u32 } else { cp }
+}
+
+@inline(always)
+fn match_prop(prop: u8, cp: u32) -> bool {
+    let gc = unicode_gc(cp)
+    if prop == PROP_L { return gc >= GC_LL && gc <= GC_LO }
+    if prop == PROP_LU { return gc == GC_LU }
+    if prop == PROP_LL { return gc == GC_LL }
+    if prop == PROP_LT { return gc == GC_LT }
+    if prop == PROP_LM { return gc == GC_LM }
+    if prop == PROP_LO { return gc == GC_LO }
+    if prop == PROP_M { return gc == GC_M }
+    if prop == PROP_N { return gc == GC_N }
+    if prop == PROP_P { return gc == GC_P }
+    if prop == PROP_S { return gc == GC_S }
+    if prop == PROP_Z { return gc == GC_SPACE && cp >= 32u32 && cp != 133u32 }
+    if prop == PROP_SPACE { return gc == GC_SPACE }
+    if prop == PROP_DIGIT { return gc == GC_N }
+    if prop == PROP_WORD { return (gc >= GC_LL && gc <= GC_LO) || gc == GC_N || gc == GC_M || cp == 95u32 }
+    false
+}
+
+fn match_class(cls: CharClass, cp: u32) -> bool {
+    let matched = false
+    let n = cls.items.len()
+    let lcp = if cls.ci { ascii_lower_cp(cp) } else { cp }
+    for i in 0u64..n {
+        let it = cls.items[i]
+        let ok = if it.kind == CC_RANGE {
+            if cls.ci {
+                let lo = ascii_lower_cp(it.lo)
+                let hi = ascii_lower_cp(it.hi)
+                lcp >= lo && lcp <= hi
+            } else {
+                cp >= it.lo && cp <= it.hi
+            }
+        } else {
+            let pm = match_prop(it.lo.to_u8(), cp)
+            if it.neg { !pm } else { pm }
+        }
+        if ok {
+            matched = true
+            break
+        }
+    }
+    if cls.neg { !matched } else { matched }
+}
+
+struct RxParser {
+    src: Vec<u8>,
+    pos: u64,
+    nodes: Vec<RxNode>,
+    classes: Vec<CharClass>,
+}
+
+fn rx_add_node(mut p: RxParser, move node: RxNode) -> u64 {
+    let idx = p.nodes.len()
+    p.nodes.push(move node)
+    idx
+}
+
+fn rx_add_class(mut p: RxParser, move cls: CharClass) -> u64 {
+    let idx = p.classes.len()
+    p.classes.push(move cls)
+    idx
+}
+
+fn rx_hex_digit(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_u32() + 10u32 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_u32() + 10u32 }
+    256u32
+}
+
+fn rx_read_hex_n(mut p: RxParser, count: u64) -> u32 {
+    let v: u32 = 0u32
+    for _ in 0u64..count {
+        if p.pos >= p.src.len() { break }
+        let d = rx_hex_digit(p.src[p.pos])
+        if d >= 16u32 { break }
+        v = (v << 4u32) | d
+        p.pos += 1u64
+    }
+    v
+}
+
+fn rx_parse_prop_name(mut p: RxParser) -> u8 {
+    if p.pos >= p.src.len() { return PROP_L }
+    if p.src[p.pos] == '{' {
+        p.pos += 1u64
+        let start = p.pos
+        while p.pos < p.src.len() && p.src[p.pos] != '}' {
+            p.pos += 1u64
+        }
+        let name = p.src[start..p.pos]
+        if p.pos < p.src.len() && p.src[p.pos] == '}' { p.pos += 1u64 }
+        if std.json.key_eq(name, "L") || std.json.key_eq(name, "Letter") { return PROP_L }
+        if std.json.key_eq(name, "Lu") { return PROP_LU }
+        if std.json.key_eq(name, "Ll") { return PROP_LL }
+        if std.json.key_eq(name, "Lt") { return PROP_LT }
+        if std.json.key_eq(name, "Lm") { return PROP_LM }
+        if std.json.key_eq(name, "Lo") { return PROP_LO }
+        if std.json.key_eq(name, "M") || std.json.key_eq(name, "Mark") { return PROP_M }
+        if std.json.key_eq(name, "N") || std.json.key_eq(name, "Number") { return PROP_N }
+        if std.json.key_eq(name, "P") || std.json.key_eq(name, "Punctuation") { return PROP_P }
+        if std.json.key_eq(name, "S") || std.json.key_eq(name, "Symbol") { return PROP_S }
+        if std.json.key_eq(name, "Z") || std.json.key_eq(name, "Separator") { return PROP_Z }
+        return PROP_L
+    }
+    let ch = p.src[p.pos]
+    p.pos += 1u64
+    if ch == 'L' { return PROP_L }
+    if ch == 'M' { return PROP_M }
+    if ch == 'N' { return PROP_N }
+    if ch == 'P' { return PROP_P }
+    if ch == 'S' { return PROP_S }
+    if ch == 'Z' { return PROP_Z }
+    PROP_L
+}
+
+/// Parse an escape sequence after `\`. Returns `(is_prop, val, neg)`.
+fn rx_parse_escape(mut p: RxParser) -> (bool, u32, bool) {
+    if p.pos >= p.src.len() { return (false, 92u32, false) }
+    let b = p.src[p.pos]
+    p.pos += 1u64
+    if b == 'r' { return (false, 13u32, false) }
+    if b == 'n' { return (false, 10u32, false) }
+    if b == 't' { return (false, 9u32, false) }
+    if b == 'f' { return (false, 12u32, false) }
+    if b == 'v' { return (false, 11u32, false) }
+    if b == 's' { return (true, PROP_SPACE.to_u32(), false) }
+    if b == 'S' { return (true, PROP_SPACE.to_u32(), true) }
+    if b == 'd' { return (true, PROP_DIGIT.to_u32(), false) }
+    if b == 'D' { return (true, PROP_DIGIT.to_u32(), true) }
+    if b == 'w' { return (true, PROP_WORD.to_u32(), false) }
+    if b == 'W' { return (true, PROP_WORD.to_u32(), true) }
+    if b == 'p' {
+        let pr = rx_parse_prop_name(mut p)
+        return (true, pr.to_u32(), false)
+    }
+    if b == 'P' {
+        let pr = rx_parse_prop_name(mut p)
+        return (true, pr.to_u32(), true)
+    }
+    if b == 'x' {
+        return (false, rx_read_hex_n(mut p, 2u64), false)
+    }
+    if b == 'u' {
+        if p.pos < p.src.len() && p.src[p.pos] == '{' {
+            p.pos += 1u64
+            let v: u32 = 0u32
+            while p.pos < p.src.len() && p.src[p.pos] != '}' {
+                let d = rx_hex_digit(p.src[p.pos])
+                if d < 16u32 { v = (v << 4u32) | d }
+                p.pos += 1u64
+            }
+            if p.pos < p.src.len() && p.src[p.pos] == '}' { p.pos += 1u64 }
+            return (false, v, false)
+        }
+        return (false, rx_read_hex_n(mut p, 4u64), false)
+    }
+    (false, b.to_u32(), false)
+}
+
+fn rx_parse_class(mut p: RxParser, ci: bool) -> u64 {
+    let neg = false
+    if p.pos < p.src.len() && p.src[p.pos] == '^' {
+        neg = true
+        p.pos += 1u64
+    }
+    let items: Vec<CcItem> = []
+    let first = true
+    while p.pos < p.src.len() {
+        if !first && p.src[p.pos] == ']' {
+            p.pos += 1u64
+            break
+        }
+        first = false
+        let is_prop = false
+        let cp: u32 = 0u32
+        let pneg = false
+        if p.src[p.pos] == '\\' {
+            p.pos += 1u64
+            let (ip, v, ng) = rx_parse_escape(mut p)
+            is_prop = ip
+            cp = v
+            pneg = ng
+        } else {
+            let (c, cl) = decode_utf8_cp(p.src, p.pos, p.src.len())
+            cp = c
+            p.pos += cl
+        }
+        if is_prop {
+            items.push(CcItem { kind: CC_PROP, lo: cp, hi: cp, neg: pneg })
+        } else if p.pos + 1u64 < p.src.len() && p.src[p.pos] == '-' && p.src[p.pos + 1u64] != ']' {
+            p.pos += 1u64
+            let hi: u32 = 0u32
+            if p.src[p.pos] == '\\' {
+                p.pos += 1u64
+                let (_, v, _) = rx_parse_escape(mut p)
+                hi = v
+            } else {
+                let (c, cl) = decode_utf8_cp(p.src, p.pos, p.src.len())
+                hi = c
+                p.pos += cl
+            }
+            items.push(CcItem { kind: CC_RANGE, lo: cp, hi: hi, neg: false })
+        } else {
+            items.push(CcItem { kind: CC_RANGE, lo: cp, hi: cp, neg: false })
+        }
+    }
+    let cid = rx_add_class(mut p, CharClass { neg: neg, ci: ci, items: move items })
+    rx_add_node(mut p, RxNode {
+        kind: RX_CLASS, cp: 0u32, ci: ci, cls_idx: cid, a: 0u64, b: 0u64,
+        min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+    })
+}
+
+fn rx_parse_uint(mut p: RxParser) -> u64 {
+    let v: u64 = 0u64
+    while p.pos < p.src.len() && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' {
+        v = v * 10u64 + (p.src[p.pos] - '0').to_u64()
+        p.pos += 1u64
+    }
+    v
+}
+
+fn rx_parse_atom(mut p: RxParser, ci: bool) -> u64 {
+    if p.pos >= p.src.len() {
+        return rx_add_node(mut p, RxNode {
+            kind: RX_EMPTY, cp: 0u32, ci: false, cls_idx: 0u64, a: 0u64, b: 0u64,
+            min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+        })
+    }
+    let b = p.src[p.pos]
+    if b == '(' {
+        p.pos += 1u64
+        let inner_ci = ci
+        let is_neg_la = false
+        if p.pos < p.src.len() && p.src[p.pos] == '?' {
+            p.pos += 1u64
+            if p.pos < p.src.len() && p.src[p.pos] == '!' {
+                is_neg_la = true
+                p.pos += 1u64
+            } else if p.pos < p.src.len() && p.src[p.pos] == ':' {
+                p.pos += 1u64
+            } else {
+                // Flags like (?i:...) or (?i)
+                while p.pos < p.src.len() && p.src[p.pos] != ':' && p.src[p.pos] != ')' {
+                    if p.src[p.pos] == 'i' { inner_ci = true }
+                    p.pos += 1u64
+                }
+                if p.pos < p.src.len() && p.src[p.pos] == ':' {
+                    p.pos += 1u64
+                }
+            }
+        }
+        let inner = rx_parse_alt(mut p, inner_ci)
+        if p.pos < p.src.len() && p.src[p.pos] == ')' {
+            p.pos += 1u64
+        }
+        if is_neg_la {
+            return rx_add_node(mut p, RxNode {
+                kind: RX_NEG_LA, cp: 0u32, ci: false, cls_idx: 0u64, a: inner, b: 0u64,
+                min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+            })
+        }
+        return inner
+    }
+    if b == '[' {
+        p.pos += 1u64
+        return rx_parse_class(mut p, ci)
+    }
+    if b == '.' {
+        p.pos += 1u64
+        return rx_add_node(mut p, RxNode {
+            kind: RX_ANY, cp: 0u32, ci: false, cls_idx: 0u64, a: 0u64, b: 0u64,
+            min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+        })
+    }
+    if b == '\\' {
+        p.pos += 1u64
+        let (is_prop, v, ng) = rx_parse_escape(mut p)
+        if is_prop {
+            let items: Vec<CcItem> = []
+            items.push(CcItem { kind: CC_PROP, lo: v, hi: v, neg: ng })
+            let cid = rx_add_class(mut p, CharClass { neg: false, ci: ci, items: move items })
+            return rx_add_node(mut p, RxNode {
+                kind: RX_CLASS, cp: 0u32, ci: ci, cls_idx: cid, a: 0u64, b: 0u64,
+                min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+            })
+        }
+        return rx_add_node(mut p, RxNode {
+            kind: RX_LIT, cp: v, ci: ci, cls_idx: 0u64, a: 0u64, b: 0u64,
+            min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+        })
+    }
+    let (cp, cl) = decode_utf8_cp(p.src, p.pos, p.src.len())
+    p.pos += cl
+    rx_add_node(mut p, RxNode {
+        kind: RX_LIT, cp: cp, ci: ci, cls_idx: 0u64, a: 0u64, b: 0u64,
+        min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+    })
+}
+
+fn rx_parse_piece(mut p: RxParser, ci: bool) -> u64 {
+    let atom = rx_parse_atom(mut p, ci)
+    if p.pos >= p.src.len() { return atom }
+    let b = p.src[p.pos]
+    let min_r: u64 = 0u64
+    let max_r: u64 = 0u64
+    let has_q = false
+    if b == '*' {
+        p.pos += 1u64
+        min_r = 0u64
+        max_r = 1000000000u64
+        has_q = true
+    } else if b == '+' {
+        p.pos += 1u64
+        min_r = 1u64
+        max_r = 1000000000u64
+        has_q = true
+    } else if b == '?' {
+        p.pos += 1u64
+        min_r = 0u64
+        max_r = 1u64
+        has_q = true
+    } else if b == '{' {
+        let save = p.pos
+        p.pos += 1u64
+        min_r = rx_parse_uint(mut p)
+        max_r = min_r
+        if p.pos < p.src.len() && p.src[p.pos] == ',' {
+            p.pos += 1u64
+            if p.pos < p.src.len() && p.src[p.pos] == '}' {
+                max_r = 1000000000u64
+            } else {
+                max_r = rx_parse_uint(mut p)
+            }
+        }
+        if p.pos < p.src.len() && p.src[p.pos] == '}' {
+            p.pos += 1u64
+            has_q = true
+        } else {
+            p.pos = save
+        }
+    }
+    if !has_q { return atom }
+    let lazy = false
+    if p.pos < p.src.len() && p.src[p.pos] == '?' {
+        lazy = true
+        p.pos += 1u64
+    }
+    rx_add_node(mut p, RxNode {
+        kind: RX_REP, cp: 0u32, ci: false, cls_idx: 0u64, a: atom, b: 0u64,
+        min_r: min_r, max_r: max_r, lazy: lazy, children: [],
+    })
+}
+
+fn rx_parse_seq(mut p: RxParser, ci: bool) -> u64 {
+    let ch: Vec<u64> = []
+    while p.pos < p.src.len() {
+        let b = p.src[p.pos]
+        if b == '|' || b == ')' { break }
+        ch.push(rx_parse_piece(mut p, ci))
+    }
+    if ch.len() == 0u64 {
+        return rx_add_node(mut p, RxNode {
+            kind: RX_EMPTY, cp: 0u32, ci: false, cls_idx: 0u64, a: 0u64, b: 0u64,
+            min_r: 0u64, max_r: 0u64, lazy: false, children: [],
+        })
+    }
+    if ch.len() == 1u64 { return ch[0u64] }
+    rx_add_node(mut p, RxNode {
+        kind: RX_SEQ, cp: 0u32, ci: false, cls_idx: 0u64, a: 0u64, b: 0u64,
+        min_r: 0u64, max_r: 0u64, lazy: false, children: move ch,
+    })
+}
+
+fn rx_parse_alt(mut p: RxParser, ci: bool) -> u64 {
+    let alts: Vec<u64> = []
+    alts.push(rx_parse_seq(mut p, ci))
+    while p.pos < p.src.len() && p.src[p.pos] == '|' {
+        p.pos += 1u64
+        alts.push(rx_parse_seq(mut p, ci))
+    }
+    if alts.len() == 1u64 { return alts[0u64] }
+    rx_add_node(mut p, RxNode {
+        kind: RX_ALT, cp: 0u32, ci: false, cls_idx: 0u64, a: 0u64, b: 0u64,
+        min_r: 0u64, max_r: 0u64, lazy: false, children: move alts,
+    })
+}
+
+pub fn compile_regex(pat: [u8]) -> RegexProg {
+    let src = Vec.with_capacity_u8(pat.len())
+    src.push_bytes(pat)
+    let p = RxParser { src: move src, pos: 0u64, nodes: [], classes: [] }
+    let root = rx_parse_alt(mut p, false)
+    RegexProg { nodes: move p.nodes, classes: move p.classes, root: root }
+}
+
+const RX_NO_MATCH: u64 = 18446744073709551615u64
+
+fn rx_eval_seq(prog: RegexProg, seq: [u64], idx: u64, data: [u8], pos: u64, end: u64) -> u64 {
+    if idx >= seq.len() { return pos }
+    let node_id = seq[idx]
+    let nd = prog.nodes[node_id]
+    if nd.kind == RX_REP {
+        // Collect all possible end positions of repeating nd.a up to max_r
+        let positions: Vec<u64> = []
+        positions.push(pos)
+        let cur = pos
+        let cnt: u64 = 0u64
+        while cnt < nd.max_r {
+            let nxt = rx_eval_single(prog, nd.a, data, cur, end)
+            if nxt == RX_NO_MATCH || nxt == cur { break }
+            cur = nxt
+            cnt += 1u64
+            positions.push(cur)
+        }
+        if positions.len() <= nd.min_r { return RX_NO_MATCH }
+        if nd.lazy {
+            let k = nd.min_r
+            while k < positions.len() {
+                let res = rx_eval_seq(prog, seq, idx + 1u64, data, positions[k], end)
+                if res != RX_NO_MATCH { return res }
+                k += 1u64
+            }
+            return RX_NO_MATCH
+        }
+        let k = positions.len() - 1u64
+        loop {
+            let res = rx_eval_seq(prog, seq, idx + 1u64, data, positions[k], end)
+            if res != RX_NO_MATCH { return res }
+            if k == nd.min_r { break }
+            k -= 1u64
+        }
+        return RX_NO_MATCH
+    }
+    if nd.kind == RX_ALT {
+        for ai in 0u64..nd.children.len() {
+            let mid = rx_eval_single(prog, nd.children[ai], data, pos, end)
+            if mid != RX_NO_MATCH {
+                let res = rx_eval_seq(prog, seq, idx + 1u64, data, mid, end)
+                if res != RX_NO_MATCH { return res }
+            }
+        }
+        return RX_NO_MATCH
+    }
+    let mid = rx_eval_single(prog, node_id, data, pos, end)
+    if mid == RX_NO_MATCH { return RX_NO_MATCH }
+    rx_eval_seq(prog, seq, idx + 1u64, data, mid, end)
+}
+
+fn rx_eval_single(prog: RegexProg, node_id: u64, data: [u8], pos: u64, end: u64) -> u64 {
+    let nd = prog.nodes[node_id]
+    if nd.kind == RX_EMPTY { return pos }
+    if nd.kind == RX_LIT {
+        if pos >= end { return RX_NO_MATCH }
+        let (cp, cl) = decode_utf8_cp(data, pos, end)
+        let ok = if nd.ci { ascii_lower_cp(cp) == ascii_lower_cp(nd.cp) } else { cp == nd.cp }
+        return if ok { pos + cl } else { RX_NO_MATCH }
+    }
+    if nd.kind == RX_ANY {
+        if pos >= end { return RX_NO_MATCH }
+        let (cp, cl) = decode_utf8_cp(data, pos, end)
+        return if cp != 10u32 { pos + cl } else { RX_NO_MATCH }
+    }
+    if nd.kind == RX_CLASS {
+        if pos >= end { return RX_NO_MATCH }
+        let (cp, cl) = decode_utf8_cp(data, pos, end)
+        return if match_class(prog.classes[nd.cls_idx], cp) { pos + cl } else { RX_NO_MATCH }
+    }
+    if nd.kind == RX_NEG_LA {
+        let m = rx_eval_single(prog, nd.a, data, pos, end)
+        return if m == RX_NO_MATCH { pos } else { RX_NO_MATCH }
+    }
+    if nd.kind == RX_SEQ {
+        return rx_eval_seq(prog, nd.children, 0u64, data, pos, end)
+    }
+    if nd.kind == RX_ALT {
+        for ai in 0u64..nd.children.len() {
+            let r = rx_eval_single(prog, nd.children[ai], data, pos, end)
+            if r != RX_NO_MATCH { return r }
+        }
+        return RX_NO_MATCH
+    }
+    if nd.kind == RX_REP {
+        let one: [u64; 1] = [node_id]
+        return rx_eval_seq(prog, one, 0u64, data, pos, end)
+    }
+    RX_NO_MATCH
+}
+
+/// Match `prog` anchored at `pos` in `data[..end]`. Returns end offset (> pos or == pos) or `RX_NO_MATCH`.
+pub fn regex_match_at(prog: RegexProg, data: [u8], pos: u64, end: u64) -> u64 {
+    rx_eval_single(prog, prog.root, data, pos, end)
+}
