@@ -48,6 +48,35 @@ fn write_u32_le(path: &str, ids: &[u32]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // --bench-1t TOKENIZER TEXT [ITERS]: warm fastokens encode, prints best and median.
+    // For a true single-thread number set FASTOKENS_BPE_THREADS=1. RAYON_NUM_THREADS=1 is not enough:
+    // fastokens has its own pool and splits single documents over 64 KiB across threads.
+    if args.get(1).map(String::as_str) == Some("--bench-1t") {
+        let ft = match fastokens::Tokenizer::from_file(Path::new(&args[2])) {
+            Ok(f) => f,
+            Err(e) => {
+                println!("fastokens unsupported ({e:?})");
+                return;
+            }
+        };
+        let text = fs::read_to_string(&args[3]).unwrap();
+        let iters: usize = args.get(4).map_or(1000, |s| s.parse().unwrap());
+        let mut toks = 0;
+        for _ in 0..20 {
+            toks = black_box(ft.encode_with_special_tokens(&text, true).unwrap().len());
+        }
+        let mut times = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let t = Instant::now();
+            toks = black_box(ft.encode_with_special_tokens(black_box(&text), true).unwrap().len());
+            times.push(t.elapsed().as_nanos());
+        }
+        let mbs = |ns: u128| text.len() as f64 * 1e3 / ns as f64;
+        let best = *times.iter().min().unwrap();
+        println!("fastokens best={:.1} med={:.1} MB/s toks={toks}", mbs(best), mbs(median(times)));
+        return;
+    }
+
     let data_dir = args
         .get(1)
         .cloned()

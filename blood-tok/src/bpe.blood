@@ -2,25 +2,31 @@ namespace qwen3_tok
 
 // Unified L2-resident open-addressed pretoken caches (ZERO conflict evictions, 95.6% probe-0!):
 // - scache (ALL len 1..=7): 16384 slots x 16B = 256 KB (+2 sentinel u64s + 64 space-run slots)
-// - mcache (len 8..=15):    4096 slots x 32B = 128 KB (+4 sentinel u64s)
+// - mcache (len 8..=15):    16384 slots x 32B = 512 KB (+4 sentinel u64s). Sparse on small
+//   vocabularies, so only the touched lines compete for L2.
 // - lcache (len 16..=128):  512 slots x 16B = 8 KB
 pub const SCACHE_SLOTS: u64 = 16384u64
+pub const SCACHE_SHIFT: u64 = 50u64
 pub const SCACHE_MASK: u64 = 16383u64
 pub const SCACHE_U64S: u64 = 32768u64
 pub const SCACHE_ALLOC: u64 = 32770u64
 pub const SCACHE_TOTAL: u64 = 32834u64
 pub const SCACHE_MAX_FILL: u64 = 11400u64
 
-pub const MCACHE_SLOTS: u64 = 4096u64
-pub const MCACHE_MASK: u64 = 4095u64
-pub const MCACHE_U64S: u64 = 16384u64
-pub const MCACHE_ALLOC: u64 = 16388u64
-pub const MCACHE_MAX_FILL: u64 = 2900u64
+pub const MCACHE_SLOTS: u64 = 16384u64
+pub const MCACHE_SHIFT: u64 = 50u64
+pub const MCACHE_MASK: u64 = 16383u64
+pub const MCACHE_U64S: u64 = 65536u64
+pub const MCACHE_ALLOC: u64 = 65540u64
+pub const MCACHE_MAX_FILL: u64 = 11400u64
 
 pub const LCACHE_SLOTS: u64 = 8192u64
 pub const LCACHE_MASK: u64 = 8191u64
 pub const LCACHE_U64S: u64 = 16384u64
 pub const LCACHE_MAX_FILL: u64 = 5800u64
+/// `l_toks` offsets are 18-bit in `lcache` metadata.
+pub const LTOKS_MAX: u64 = 262080u64
+pub const LBYTES_MAX: u64 = 1048448u64
 
 pub struct Session {
     pub scache: Vec<u64>,
@@ -36,6 +42,8 @@ pub struct Session {
     pub s_pairs: Vec<u64>,
     pub chunk_out: Vec<u32>,
     pub norm_buf: Vec<u8>,
+    /// Tokens per 1024 input bytes seen by the last sizeable encode, used to size outputs.
+    pub density: u64,
 }
 
 pub fn Session.new() -> Session {
@@ -53,6 +61,47 @@ pub fn Session.new() -> Session {
         s_pairs: Vec.filled(64u64, NO_PAIR_GEN),
         chunk_out: Vec.filled(1024u64, 0u32),
         norm_buf: Vec.with_capacity_u8(4096u64),
+        density: 288u64,
+    }
+}
+
+/// Output capacity for `n` input bytes: the last seen token density plus 1/32 slack.
+/// GPT-2 emits about 0.5 tokens per byte on indented code, twice what a fixed guess covers.
+@inline(always)
+@overflow(wrap)
+pub fn Session.out_capacity(sess: Session, n: u64) -> u64 {
+    ((n * sess.density) >> 10u64) + (n >> 5u64) + 64u64
+}
+
+/// Recycles pools that are nearly full. Without this a long-lived session stops caching for good.
+/// `scache`/`mcache` values point into `l_toks`, so filling that drops every table.
+@inline(always)
+pub fn Session.recycle_if_full(mut sess: Session) {
+    if sess.l_toks.len() + 256u64 >= LTOKS_MAX || sess.lcache_len >= LCACHE_MAX_FILL || sess.l_bytes.len() + 256u64 >= LBYTES_MAX {
+        sess.recycle()
+    }
+}
+
+@cold
+fn Session.recycle(mut sess: Session) {
+    sess.lcache = Vec.filled(LCACHE_U64S, 0u64)
+    sess.lcache_len = 0u64
+    sess.l_bytes.clear()
+    if sess.l_toks.len() + 256u64 >= LTOKS_MAX {
+        sess.l_toks.clear()
+        sess.scache = Vec.filled(SCACHE_TOTAL, 0u64)
+        sess.scache_len = 0u64
+        sess.mcache = Vec.filled(MCACHE_ALLOC, 0u64)
+        sess.mcache_len = 0u64
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Session.note_density(mut sess: Session, n: u64, toks: u64) {
+    if n >= 1024u64 {
+        let d = (toks << 10u64) / n + 1u64
+        sess.density = if d > 256u64 { d } else { 256u64 }
     }
 }
 
@@ -74,10 +123,30 @@ pub fn drop_worker_msg(move m: WorkerMsg) {
     std.sync.Shared.release_atomic(move next_doc)
 }
 
+pub linear struct ChunkMsg {
+    pub doc: std.sync.Shared<Vec<u8>>,
+    pub start: u64,
+    pub end: u64,
+    pub chunk_idx: u64,
+}
+
+pub fn drop_chunk_msg(move m: ChunkMsg) {
+    let ChunkMsg { doc, start: _, end: _, chunk_idx: _ } = move m
+    std.sync.Shared.release(move doc)
+}
+
 @inline(never)
 @overflow(wrap)
-pub fn emit_multi3(v: u64, mut out: Vec<u32>) {
+pub fn emit_multi3(v: u64, lt: [u32], mut out: Vec<u32>) {
     let cnt = v >> 54u64
+    if cnt == 7u64 {
+        let scnt = (v >> 32u64) & 63u64
+        let soff = v & 4294967295u64
+        for i in 0u64..scnt {
+            out.push(lt[soff + i])
+        }
+        return
+    }
     out.push((v & 262143u64).to_u32())
     out.push(((v >> 18u64) & 262143u64).to_u32())
     if cnt >= 3u64 {
@@ -87,28 +156,36 @@ pub fn emit_multi3(v: u64, mut out: Vec<u32>) {
 
 @inline(always)
 @overflow(wrap)
-pub fn emit_sval(v: u64, mut out: Vec<u32>) {
+pub fn emit_sval(v: u64, lt: [u32], mut out: Vec<u32>) {
     if v < 262144u64 {
         out.push(v.to_u32())
     } else {
-        emit_multi3(v, mut out)
+        emit_multi3(v, lt, mut out)
     }
 }
 
 @inline(always)
 @overflow(wrap)
-pub fn emit_packed6(v0: u64, v1: u64, mut out: Vec<u32>) {
+pub fn emit_packed6(v0: u64, v1: u64, lt: [u32], mut out: Vec<u32>) {
     if v0 < 262144u64 {
         out.push(v0.to_u32())
         return
     }
-    emit_multi6(v0, v1, mut out)
+    emit_multi6(v0, v1, lt, mut out)
 }
 
 @inline(never)
 @overflow(wrap)
-fn emit_multi6(v0: u64, v1: u64, mut out: Vec<u32>) {
+fn emit_multi6(v0: u64, v1: u64, lt: [u32], mut out: Vec<u32>) {
     let cnt = v0 >> 54u64
+    if cnt == 7u64 {
+        let scnt = (v0 >> 32u64) & 63u64
+        let soff = v0 & 4294967295u64
+        for i in 0u64..scnt {
+            out.push(lt[soff + i])
+        }
+        return
+    }
     out.push((v0 & 262143u64).to_u32())
     if cnt >= 2u64 {
         out.push(((v0 >> 18u64) & 262143u64).to_u32())
@@ -129,13 +206,27 @@ fn emit_multi6(v0: u64, v1: u64, mut out: Vec<u32>) {
 
 @inline(always)
 @overflow(wrap)
+pub fn spill_pack_val(mut sess: Session, out: [u32], before: u64, cnt: u64) -> u64 {
+    if cnt >= 4u64 && cnt <= 63u64 && sess.l_toks.len() + cnt < LTOKS_MAX {
+        let soff = sess.l_toks.len()
+        for i in 0u64..cnt {
+            sess.l_toks.push(out[before + i])
+        }
+        return (7u64 << 54u64) | (cnt << 32u64) | soff
+    }
+    0u64
+}
+
+@inline(always)
+@overflow(wrap)
 fn scache_insert(mut sess: Session, empty_idx: u64, ckey: u64, v: u64) {
     let idx = empty_idx
     if sess.scache_len >= SCACHE_MAX_FILL {
-        let sc = sess.scache.items.slice_mut(0u64, SCACHE_ALLOC)
-        std.slice.fill(mut sc, 0u64)
-        sess.scache_len = 0u64
-        idx = (ckey.wrapping_mul(5871781006564002453u64) >> 50u64) & SCACHE_MASK
+        idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
+        let slot = idx << 1u64
+        sess.scache.items.set(slot, ckey)
+        sess.scache.items.set(slot + 1u64, v)
+        return
     }
     let slot = idx << 1u64
     sess.scache.items.set(slot, ckey)
@@ -149,7 +240,7 @@ fn mcache_insert(mut sess: Session, empty_idx: u64, lo: u64, hi: u64, v0: u64, v
     let idx = empty_idx
     if sess.mcache_len >= MCACHE_MAX_FILL {
         // Direct home-slot overwrite instead of wiping the whole cache (zero thrashing on Gemma 2 / Mistral!)
-        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 52u64) & MCACHE_MASK
+        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
         let slot = idx << 2u64
         sess.mcache.items.set(slot, lo)
         sess.mcache.items.set(slot + 1u64, hi)
@@ -163,6 +254,75 @@ fn mcache_insert(mut sess: Session, empty_idx: u64, lo: u64, hi: u64, v0: u64, v
     sess.mcache.items.set(slot + 2u64, v0)
     sess.mcache.items.set(slot + 3u64, v1)
     sess.mcache_len += 1u64
+}
+
+/// Zero-alloc lookup/insert in `lcache` for overflow pieces (`len <= 15` with `cnt > 3`/`cnt > 6`, or `len 16..=128`).
+@inline(never)
+@overflow(wrap)
+pub fn lcache_try_emit_small(
+    seg: [u8],
+    start: u64,
+    len: u64,
+    h64: u64,
+    sess: Session,
+    mut out: Vec<u32>,
+) -> (bool, u64) {
+    let tag = if h64 == 0u64 { 1u64 } else { h64 }
+    let idx = (tag >> 51u64) & LCACHE_MASK
+    let lc = sess.lcache.view_of()
+    let lb = sess.l_bytes.view_of()
+    let lt = sess.l_toks.view_of()
+    if lc.len() >= LCACHE_U64S {
+        loop {
+            let slot = idx << 1u64
+            let cur_tag = lc[slot]
+            if cur_tag == 0u64 { break }
+            if cur_tag == tag {
+                let meta = lc[slot + 1u64]
+                let b_off = meta & 1048575u64
+                let b_len = (meta >> 20u64) & 255u64
+                if b_len == len && eq_bytes_at(lb, b_off, seg, start, len) {
+                    let t_off = (meta >> 28u64) & 262143u64
+                    let t_len = (meta >> 46u64) & 255u64
+                    for i in 0u64..t_len {
+                        out.push(lt[t_off + i])
+                    }
+                    return (true, idx)
+                }
+            }
+            idx = (idx + 1u64) & LCACHE_MASK
+        }
+    }
+    (false, idx)
+}
+
+@inline(never)
+@overflow(wrap)
+pub fn lcache_store(
+    mut sess: Session,
+    idx: u64,
+    tag_in: u64,
+    seg: [u8],
+    start: u64,
+    len: u64,
+    out: [u32],
+    before: u64,
+    t_len: u64,
+) {
+    let tag = if tag_in == 0u64 { 1u64 } else { tag_in }
+    if t_len <= 128u64 && sess.lcache_len < LCACHE_MAX_FILL && sess.l_bytes.len() + len < LBYTES_MAX && sess.l_toks.len() + t_len < LTOKS_MAX {
+        let b_off = sess.l_bytes.len()
+        let t_off = sess.l_toks.len()
+        sess.l_bytes.push_bytes(seg[start..start + len])
+        for i in 0u64..t_len {
+            sess.l_toks.push(out[before + i])
+        }
+        let meta = b_off | (len << 20u64) | (t_off << 28u64) | (t_len << 46u64)
+        let slot = idx << 1u64
+        sess.lcache.items.set(slot, tag)
+        sess.lcache.items.set(slot + 1u64, meta)
+        sess.lcache_len += 1u64
+    }
 }
 
 /// Out-of-line slow path for ALL len 1..=7 (called ONLY when inline probe 0 & probe 1 miss!).
@@ -188,7 +348,7 @@ pub fn encode_short_slow(
                 let slot = idx << 1u64
                 let k = sc[slot]
                 if k == ckey {
-                    emit_sval(sc[slot + 1u64], mut out)
+                    emit_sval(sc[slot + 1u64], sess.l_toks, mut out)
                     return
                 }
                 if k == 0u64 { break }
@@ -265,6 +425,9 @@ pub fn encode_short_slow(
             }
             return
         }
+        let lh = ckey.wrapping_mul(11400714819323198485u64)
+        let (lhit, lidx) = lcache_try_emit_small(seg, start, len, lh, sess, mut out)
+        if lhit { return }
         let before = out.len()
         let ids = sess.s_ids.view_of_mut()
         let ranks = sess.s_ranks.view_of_mut()
@@ -277,12 +440,22 @@ pub fn encode_short_slow(
                 let v = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
                 if cnt == 3u64 { v |= out[before + 2u64].to_u64() << 36u64 }
                 scache_insert(mut sess, idx, ckey, v)
+            } else if cnt > 3u64 {
+                let sv = spill_pack_val(mut sess, out, before, cnt)
+                if sv != 0u64 {
+                    scache_insert(mut sess, idx, ckey, sv)
+                } else {
+                    lcache_store(mut sess, lidx, lh, seg, start, len, out, before, cnt)
+                }
             }
         }
         return
     }
 
     // General path (Llama3, DeepSeek-V3, Mistral, Gemma2, or any non-rank==id model!)
+    let lh = ckey.wrapping_mul(11400714819323198485u64)
+    let (lhit, lidx) = lcache_try_emit_small(seg, start, len, lh, sess, mut out)
+    if lhit { return }
     let before = out.len()
     let ids = sess.s_ids.view_of_mut()
     let pairs = sess.s_pairs.view_of_mut()
@@ -295,6 +468,8 @@ pub fn encode_short_slow(
             let v = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
             if cnt == 3u64 { v |= out[before + 2u64].to_u64() << 36u64 }
             scache_insert(mut sess, idx, ckey, v)
+        } else if cnt > 3u64 {
+            lcache_store(mut sess, lidx, lh, seg, start, len, out, before, cnt)
         }
     }
 }
@@ -322,7 +497,7 @@ pub fn encode_med_slow(
                 let slot = idx << 2u64
                 let slot_hi = mc[slot + 1u64]
                 if slot_hi == hi && mc[slot] == lo {
-                    emit_packed6(mc[slot + 2u64], mc[slot + 3u64], mut out)
+                    emit_packed6(mc[slot + 2u64], mc[slot + 3u64], sess.l_toks, mut out)
                     return
                 }
                 if slot_hi == 0u64 { break }
@@ -343,6 +518,9 @@ pub fn encode_med_slow(
             return
         }
     }
+    let lh = (lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64)
+    let (lhit, lidx) = lcache_try_emit_small(seg, start, len, lh, sess, mut out)
+    if lhit { return }
     let before = out.len()
     if tok.is_byte_level && tok.rank_is_id {
         let ids = sess.s_ids.view_of_mut()
@@ -365,6 +543,13 @@ pub fn encode_med_slow(
             if cnt >= 5u64 { v1 |= out[before + 4u64].to_u64() << 18u64 }
             if cnt == 6u64 { v1 |= out[before + 5u64].to_u64() << 36u64 }
             mcache_insert(mut sess, idx, lo, hi, v0, v1)
+        } else if cnt > 6u64 {
+            let sv = spill_pack_val(mut sess, out, before, cnt)
+            if sv != 0u64 {
+                mcache_insert(mut sess, idx, lo, hi, sv, 0u64)
+            } else {
+                lcache_store(mut sess, lidx, lh, seg, start, len, out, before, cnt)
+            }
         }
     }
 }
@@ -379,6 +564,7 @@ pub fn encode_long_piece(
     mut sess: Session,
     mut out: Vec<u32>,
 ) {
+    sess.recycle_if_full()
     let len = end - start
     let first8 = std.bytes.load_u64_le(seg, start)
     let last8 = std.bytes.load_u64_le(seg, end - 8u64)
@@ -456,7 +642,7 @@ pub fn encode_long_piece(
                 }
             }
         }
-        if t_len <= 128u64 && sess.lcache_len < LCACHE_MAX_FILL && sess.l_bytes.len() + len < 524288u64 && sess.l_toks.len() + t_len < 131072u64 {
+        if t_len <= 128u64 && sess.lcache_len < LCACHE_MAX_FILL && sess.l_bytes.len() + len < LBYTES_MAX && sess.l_toks.len() + t_len < LTOKS_MAX {
             let b_off = sess.l_bytes.len()
             let t_off = sess.l_toks.len()
             sess.l_bytes.push_bytes(seg[start..end])
@@ -499,20 +685,21 @@ pub fn encode_piece_sess_ool(
     mut sess: Session,
     mut out: Vec<u32>,
 ) {
+    sess.recycle_if_full()
     let len = end - start
     if len == 0u64 { return }
     if len <= 7u64 {
         let packed = pack_le_small(seg, start, len)
         let ckey = (len << 56u64) | packed
-        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> 50u64) & SCACHE_MASK
+        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> SCACHE_SHIFT) & SCACHE_MASK
         if tok.vocab_size <= 262144u64 {
             let slot = idx << 1u64
             if sess.scache[slot] == ckey {
-                emit_sval(sess.scache[slot + 1u64], mut out)
+                emit_sval(sess.scache[slot + 1u64], sess.l_toks, mut out)
                 return
             }
             if sess.scache[slot + 2u64] == ckey {
-                emit_sval(sess.scache[slot + 3u64], mut out)
+                emit_sval(sess.scache[slot + 3u64], sess.l_toks, mut out)
                 return
             }
         }
@@ -524,15 +711,15 @@ pub fn encode_piece_sess_ool(
         let tail_len = len - 8u64
         let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(seg, start + 8u64, tail_len) }
         let hi = (len << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 52u64) & MCACHE_MASK
+        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> MCACHE_SHIFT) & MCACHE_MASK
         if tok.vocab_size <= 262144u64 {
             let slot = idx << 2u64
             if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
-                emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], mut out)
+                emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], sess.l_toks, mut out)
                 return
             }
             if sess.mcache[slot + 5u64] == hi && sess.mcache[slot + 4u64] == lo {
-                emit_packed6(sess.mcache[slot + 6u64], sess.mcache[slot + 7u64], mut out)
+                emit_packed6(sess.mcache[slot + 6u64], sess.mcache[slot + 7u64], sess.l_toks, mut out)
                 return
             }
         }

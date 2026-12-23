@@ -168,7 +168,7 @@ fn verify_one_model(
     med_data: [u8],
     long_data: [u8],
     multi_data: [u8],
-) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { LoadError } {
+) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { LoadError } {
     let t0 = std.perf.now_ns()
     let tok = Tokenizer.from_file(tok_path)?
     let load_ms = (std.perf.now_ns() - t0).to_f64() / 1e6
@@ -226,7 +226,7 @@ fn verify_one_model(
         return false
     }
 
-    // Measure warm long_context & decode_long throughput
+    // Measure warm single-thread long_context, parallel 6-thread long_context, and decode_long!
     let last_t: u64 = 0u64
     for _ in 0u64..3u64 {
         last_t = tok.encode_with_session(long_data, mut sess).len().black_box()
@@ -242,6 +242,164 @@ fn verify_one_model(
     let lmed = median_u64(mut ltimes)
     let lmbs = fmt_f1(long_data.len().to_f64() / (lmed.to_f64() * 1e-9) / 1e6)
 
+    // Verify & benchmark parallel 8-thread single-document chunking (lock-free atomic wake, apples-to-apples w/ fastokens rayon!)
+    let long_copy = Vec.with_capacity_u8(long_data.len())
+    long_copy.push_bytes(long_data)
+    let sh_long = std.sync.Shared.new(move long_copy)
+    let cc1 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let cc2 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let cc3 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let cc4 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let cc5 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let cc6 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let cc7 = std.sync.Channel.new<ChunkMsg>(4u64)
+    let k1 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let k2 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let k3 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let k4 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let k5 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let k6 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let k7 = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let done_cnt = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let ch_cres = std.sync.Channel.new<DocRes>(16u64)
+    let cs1 = ch_cres.sink()
+    let cs2 = ch_cres.sink()
+    let cs3 = ch_cres.sink()
+    let cs4 = ch_cres.sink()
+    let cs5 = ch_cres.sink()
+    let cs6 = ch_cres.sink()
+    let cs7 = ch_cres.sink()
+    let csinks: Vec<std.sync.Sink<ChunkMsg>> = Vec.with_capacity(7u64)
+    csinks.push(cc1.sink())
+    csinks.push(cc2.sink())
+    csinks.push(cc3.sink())
+    csinks.push(cc4.sink())
+    csinks.push(cc5.sink())
+    csinks.push(cc6.sink())
+    csinks.push(cc7.sink())
+    let ckicks: Vec<std.sync.Shared<std.sync.Atomic<u64>>> = Vec.with_capacity(7u64)
+    ckicks.push(k1.share())
+    ckicks.push(k2.share())
+    ckicks.push(k3.share())
+    ckicks.push(k4.share())
+    ckicks.push(k5.share())
+    ckicks.push(k6.share())
+    ckicks.push(k7.share())
+    let wk1 = k1.share()
+    let wk2 = k2.share()
+    let wk3 = k3.share()
+    let wk4 = k4.share()
+    let wk5 = k5.share()
+    let wk6 = k6.share()
+    let wk7 = k7.share()
+    let wd1 = done_cnt.share()
+    let wd2 = done_cnt.share()
+    let wd3 = done_cnt.share()
+    let wd4 = done_cnt.share()
+    let wd5 = done_cnt.share()
+    let wd6 = done_cnt.share()
+    let wd7 = done_cnt.share()
+    let sess_mt = Session.new()
+    let ok_mt = false
+    let mt_med: u64 = 1u64
+    let mt_best: u64 = 1u64
+
+    scope {
+        let ct1 = fork { persistent_chunk_worker(tok, cc1, cs1, wk1, wd1) }
+        let ct2 = fork { persistent_chunk_worker(tok, cc2, cs2, wk2, wd2) }
+        let ct3 = fork { persistent_chunk_worker(tok, cc3, cs3, wk3, wd3) }
+        let ct4 = fork { persistent_chunk_worker(tok, cc4, cs4, wk4, wd4) }
+        let ct5 = fork { persistent_chunk_worker(tok, cc5, cs5, wk5, wd5) }
+        let ct6 = fork { persistent_chunk_worker(tok, cc6, cs6, wk6, wd6) }
+        let ct7 = fork { persistent_chunk_worker(tok, cc7, cs7, wk7, wd7) }
+
+        let mt_got = encode_doc_parallel_persistent(tok, sh_long, long_data.len(), csinks, ckicks, ch_cres, done_cnt, mut sess_mt)
+        ok_mt = verify_ids("$name:long_mt", mt_got, long_truth)
+        if ok_mt {
+            for _ in 0u64..8u64 {
+                last_t = encode_doc_parallel_persistent(tok, sh_long, long_data.len(), csinks, ckicks, ch_cres, done_cnt, mut sess_mt).len().black_box()
+            }
+            let mtimes: Vec<u64> = Vec.with_capacity(600u64)
+            for _ in 0u64..600u64 {
+                let ts = std.perf.now_ns()
+                last_t = encode_doc_parallel_persistent(tok, sh_long, long_data.len(), csinks, ckicks, ch_cres, done_cnt, mut sess_mt).len().black_box()
+                mtimes.push(std.perf.now_ns() - ts)
+            }
+            mt_best = mtimes[0u64]
+            for t in mtimes { if t < mt_best { mt_best = t } }
+            mt_med = median_u64(mut mtimes)
+        }
+
+        cc1.close()
+        cc2.close()
+        cc3.close()
+        cc4.close()
+        cc5.close()
+        cc6.close()
+        cc7.close()
+        let _ = std.sync.Shared.with(k1) { a => a.fetch_add(1u64, .Release) }
+        let _ = std.sync.Shared.with(k2) { a => a.fetch_add(1u64, .Release) }
+        let _ = std.sync.Shared.with(k3) { a => a.fetch_add(1u64, .Release) }
+        let _ = std.sync.Shared.with(k4) { a => a.fetch_add(1u64, .Release) }
+        let _ = std.sync.Shared.with(k5) { a => a.fetch_add(1u64, .Release) }
+        let _ = std.sync.Shared.with(k6) { a => a.fetch_add(1u64, .Release) }
+        let _ = std.sync.Shared.with(k7) { a => a.fetch_add(1u64, .Release) }
+        std.tasks.Task.join_ok(move ct1)
+        std.tasks.Task.join_ok(move ct2)
+        std.tasks.Task.join_ok(move ct3)
+        std.tasks.Task.join_ok(move ct4)
+        std.tasks.Task.join_ok(move ct5)
+        std.tasks.Task.join_ok(move ct6)
+        std.tasks.Task.join_ok(move ct7)
+    }
+    for s in move csinks { std.sync.Sink.release(move s) }
+    for k in move ckicks { std.sync.Shared.release_atomic(move k) }
+    std.sync.Shared.release_atomic(move wk1)
+    std.sync.Shared.release_atomic(move wk2)
+    std.sync.Shared.release_atomic(move wk3)
+    std.sync.Shared.release_atomic(move wk4)
+    std.sync.Shared.release_atomic(move wk5)
+    std.sync.Shared.release_atomic(move wk6)
+    std.sync.Shared.release_atomic(move wk7)
+    std.sync.Shared.release_atomic(move wd1)
+    std.sync.Shared.release_atomic(move wd2)
+    std.sync.Shared.release_atomic(move wd3)
+    std.sync.Shared.release_atomic(move wd4)
+    std.sync.Shared.release_atomic(move wd5)
+    std.sync.Shared.release_atomic(move wd6)
+    std.sync.Shared.release_atomic(move wd7)
+    std.sync.Shared.release_atomic(move k1)
+    std.sync.Shared.release_atomic(move k2)
+    std.sync.Shared.release_atomic(move k3)
+    std.sync.Shared.release_atomic(move k4)
+    std.sync.Shared.release_atomic(move k5)
+    std.sync.Shared.release_atomic(move k6)
+    std.sync.Shared.release_atomic(move k7)
+    std.sync.Shared.release_atomic(move done_cnt)
+    std.sync.Sink.release(move cs1)
+    std.sync.Sink.release(move cs2)
+    std.sync.Sink.release(move cs3)
+    std.sync.Sink.release(move cs4)
+    std.sync.Sink.release(move cs5)
+    std.sync.Sink.release(move cs6)
+    std.sync.Sink.release(move cs7)
+    std.sync.Channel.close_drain(move cc1) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.close_drain(move cc2) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.close_drain(move cc3) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.close_drain(move cc4) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.close_drain(move cc5) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.close_drain(move cc6) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.close_drain(move cc7) { move m => drop_chunk_msg(move m) }
+    std.sync.Channel.release(move ch_cres)
+    std.sync.Shared.release(move sh_long)
+
+    if !ok_mt {
+        out_str("FAIL  $name  MT PARITY FAILED!\n")
+        return false
+    }
+    let mtbest_s = fmt_f1(long_data.len().to_f64() / (mt_best.to_f64() * 1e-9) / 1e6)
+    let mtmbs = fmt_f1(long_data.len().to_f64() / (mt_med.to_f64() * 1e-9) / 1e6)
+
     let dtimes: Vec<u64> = Vec.with_capacity(9u64)
     for _ in 0u64..9u64 {
         let ts = std.perf.now_ns()
@@ -254,13 +412,55 @@ fn verify_one_model(
     let dmed = median_u64(mut dtimes)
     let dmbs = fmt_f1(long_data.len().to_f64() / (dmed.to_f64() * 1e-9) / 1e6)
 
-    out_str("PASS  $name  load=${load_s}ms  vocab=${tok.vocab_size}  merges=${tok.merge_count}  long=${lmbs} MB/s  decode=${dmbs} MB/s  (100% parity)\n")
+    out_str("PASS  $name  load=${load_s}ms  1T=${lmbs} MB/s  MT=${mtmbs} (best ${mtbest_s}) MB/s  decode=${dmbs} MB/s  (100% parity)\n")
     let _ = last_t
     true
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { LoadError } {
     let args = std.os.args()
+    if args.len() >= 5u64 && args[0u64] == "--verify-one" {
+        let mname = args[1u64]
+        let tok_path = args[2u64]
+        let truth_dir = args[3u64]
+        let data_dir = args[4u64]
+        let edge_raw = std.sys.Fs.read_text("$data_dir/corpus/edge_cases.json") catch { _ => fail LoadError { msg: "read edge_cases.json" } }
+        let edges: Vec<str> = std.json.decode(edge_raw) catch { _ => fail LoadError { msg: "decode edge_cases.json" } }
+        let short_data = std.sys.Fs.read("$data_dir/corpus/short_prompt.txt") catch { _ => fail LoadError { msg: "read short" } }
+        let med_data = std.sys.Fs.read("$data_dir/corpus/medium_code.txt") catch { _ => fail LoadError { msg: "read med" } }
+        let long_data = std.sys.Fs.read("$data_dir/corpus/long_context.txt") catch { _ => fail LoadError { msg: "read long" } }
+        let multi_data = std.sys.Fs.read("$data_dir/corpus/multilingual.txt") catch { _ => fail LoadError { msg: "read multi" } }
+        let ok_one = provide { std.tasks.PoolTasks } {
+            verify_one_model(mname, tok_path, truth_dir, edges, short_data, med_data, long_data, multi_data)?
+        }
+        if ok_one { return 0u8 }
+        return 1u8
+    }
+    // --bench-1t TOKENIZER TEXT: warm single-thread session encode, prints best and median.
+    if args.len() >= 3u64 && args[0u64] == "--bench-1t" {
+        let tok = Tokenizer.from_file(args[1u64])?
+        let data = std.sys.Fs.read(args[2u64]) catch { _ => fail LoadError { msg: "read bench text" } }
+        let iters: u64 = 700u64
+        let sess = Session.new()
+        let toks: u64 = 0u64
+        for _ in 0u64..20u64 {
+            toks = tok.encode_with_session(data, mut sess).len().black_box()
+        }
+        let times: Vec<u64> = Vec.with_capacity(iters)
+        for _ in 0u64..iters {
+            let ts = std.perf.now_ns()
+            toks = tok.encode_with_session(data, mut sess).len().black_box()
+            times.push(std.perf.now_ns() - ts)
+        }
+        let best = times[0u64]
+        for t in times { if t < best { best = t } }
+        let med = median_u64(mut times)
+        let bytes = data.len().to_f64() * 1e3
+        let best_s = fmt_f1(bytes / best.to_f64())
+        let med_s = fmt_f1(bytes / med.to_f64())
+        out_str("blood best=$best_s med=$med_s MB/s toks=$toks\n")
+        return 0u8
+    }
     if args.len() > 0u64 && args[0u64] == "--verify-all" {
         let data_dir = if args.len() > 1u64 { args[1u64] } else { "../data" }
         let edge_raw = std.sys.Fs.read_text("$data_dir/corpus/edge_cases.json") catch { _ => fail LoadError { msg: "read edge_cases.json" } }
@@ -272,13 +472,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Loa
 
         out_str("=== General-Purpose Blood Tokenizer: 7-Model 100% Parity & Speed Suite ===\n")
         let all_ok = true
-        if !verify_one_model("qwen3      ", "$data_dir/tokenizer.json", "$data_dir/truth", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
-        if !verify_one_model("llama3     ", "$data_dir/models/llama3.json", "$data_dir/models/truth/llama3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
-        if !verify_one_model("gpt2       ", "$data_dir/models/gpt2.json", "$data_dir/models/truth/gpt2", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
-        if !verify_one_model("gpt4o      ", "$data_dir/models/gpt4o.json", "$data_dir/models/truth/gpt4o", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
-        if !verify_one_model("deepseek_v3", "$data_dir/models/deepseek_v3.json", "$data_dir/models/truth/deepseek_v3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
-        if !verify_one_model("mistral_v3 ", "$data_dir/models/mistral_v3.json", "$data_dir/models/truth/mistral_v3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
-        if !verify_one_model("gemma2     ", "$data_dir/models/gemma2.json", "$data_dir/models/truth/gemma2", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        provide { std.tasks.PoolTasks } {
+            if !verify_one_model("qwen3      ", "$data_dir/tokenizer.json", "$data_dir/truth", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+            if !verify_one_model("llama3     ", "$data_dir/models/llama3.json", "$data_dir/models/truth/llama3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+            if !verify_one_model("gpt2       ", "$data_dir/models/gpt2.json", "$data_dir/models/truth/gpt2", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+            if !verify_one_model("gpt4o      ", "$data_dir/models/gpt4o.json", "$data_dir/models/truth/gpt4o", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+            if !verify_one_model("deepseek_v3", "$data_dir/models/deepseek_v3.json", "$data_dir/models/truth/deepseek_v3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+            if !verify_one_model("mistral_v3 ", "$data_dir/models/mistral_v3.json", "$data_dir/models/truth/mistral_v3", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+            if !verify_one_model("gemma2     ", "$data_dir/models/gemma2.json", "$data_dir/models/truth/gemma2", edges, short_data, med_data, long_data, multi_data)? { all_ok = false }
+        }
         if all_ok {
             out_str("\nALL 7 MODELS PASSED 100.00% EXACT PARITY (encode + session + warm + decode)!\n")
             return 0u8

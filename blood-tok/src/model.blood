@@ -25,11 +25,14 @@ pub const PRETOK_DEEPSEEK_V3: u8 = 4u8
 pub const PRETOK_METASPACE: u8 = 5u8
 pub const PRETOK_GEMMA2: u8 = 6u8
 pub const PRETOK_PIPELINE: u8 = 7u8
+pub const PRETOK_DIGITS_GPT2: u8 = 8u8
 
 pub const PT_SPLIT_REGEX: u8 = 1u8
 pub const PT_SPLIT_STR: u8 = 2u8
 pub const PT_BYTE_LEVEL: u8 = 3u8
 pub const PT_METASPACE: u8 = 4u8
+pub const PT_DIGITS: u8 = 5u8
+pub const PT_WHITESPACE_SPLIT: u8 = 6u8
 
 pub const BEH_ISOLATED: u8 = 0u8
 pub const BEH_REMOVED: u8 = 1u8
@@ -67,9 +70,12 @@ pub struct AddedSet {
     pub fast_mode: u8,
     pub has_flags: bool,
     pub has_second_csr: bool,
+    pub has_third_csr: bool,
     pub first_bytes: Vec<u8>,
     pub first_bitmap: [u64; 4],
+    pub len1_bitmap: [u64; 4],
     pub second_bitmap: [u64; 4],
+    pub third_bitmap: [u64; 4],
     pub bucket_off: Vec<u32>,
     pub tokens: Vec<AddedToken>,
     // Qwen3 ultra-fast 2nd-byte buckets (only populated when fast_mode == ADDED_QWEN_LT3)
@@ -134,6 +140,7 @@ pub struct Tokenizer {
     pub can_whole_word: bool,
     pub can_split_meta: bool,
     pub can_split_lf: bool,
+    pub can_split_lf_run: bool,
     pub ignore_merges: bool,
     pub byte_fallback: bool,
     pub fuse_unk: bool,
@@ -730,6 +737,7 @@ fn parse_pre_tokenizer(mut p: std.json.Pull, mut steps: Vec<PreTokStep>, mut scr
     let prepend_scheme = PREP_ALWAYS
     let has_prepend_scheme = false
     let split = true
+    let individual_digits = false
 
     loop {
         let kf = p.next_field_key() catch { _ => fail LoadError { msg: "pretok key" } }
@@ -793,6 +801,8 @@ fn parse_pre_tokenizer(mut p: std.json.Pull, mut steps: Vec<PreTokStep>, mut scr
             has_prepend_scheme = true
         } else if std.json.key_eq(kraw, "split") {
             split = p.read_bool() catch { _ => fail LoadError { msg: "pretok split" } }
+        } else if std.json.key_eq(kraw, "individual_digits") {
+            individual_digits = p.read_bool() catch { _ => fail LoadError { msg: "pretok individual_digits" } }
         } else {
             p.skip_value() catch { _ => fail LoadError { msg: "pretok skip" } }
         }
@@ -841,6 +851,30 @@ fn parse_pre_tokenizer(mut p: std.json.Pull, mut steps: Vec<PreTokStep>, mut scr
             use_regex: false,
             prepend_scheme: prepend_scheme,
             split: split,
+        })
+    } else if std.json.key_eq(ptype, "Digits") {
+        steps.push(PreTokStep {
+            kind: PT_DIGITS,
+            pat_str: "",
+            pat_bytes: [],
+            behavior: BEH_ISOLATED,
+            invert: false,
+            add_prefix_space: false,
+            use_regex: false,
+            prepend_scheme: PREP_NEVER,
+            split: individual_digits,
+        })
+    } else if std.json.key_eq(ptype, "WhitespaceSplit") {
+        steps.push(PreTokStep {
+            kind: PT_WHITESPACE_SPLIT,
+            pat_str: "",
+            pat_bytes: [],
+            behavior: BEH_ISOLATED,
+            invert: false,
+            add_prefix_space: false,
+            use_regex: false,
+            prepend_scheme: PREP_NEVER,
+            split: false,
         })
     }
 }
@@ -1118,9 +1152,12 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
             fast_mode: ADDED_EMPTY,
             has_flags: false,
             has_second_csr: false,
+            has_third_csr: false,
             first_bytes: [],
             first_bitmap: [0u64, 0u64, 0u64, 0u64],
+            len1_bitmap: [0u64, 0u64, 0u64, 0u64],
             second_bitmap: [0u64, 0u64, 0u64, 0u64],
+            third_bitmap: [0u64, 0u64, 0u64, 0u64],
             bucket_off: [],
             tokens: [],
             pipe_toks: [],
@@ -1130,11 +1167,14 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
     }
 
     let first_bm: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let len1_bm: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
     let second_bm: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let third_bm: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
     let counts = Vec.filled(256u64, 0u32)
     let has_flags = false
     let all_lt3 = true
     let all_ge2 = true
+    let all_ge3 = true
 
     for i in 0u64..n {
         let t = raw_toks[i]
@@ -1147,12 +1187,20 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
         if t.bytes.len() >= 2u64 {
             let b1 = t.bytes[1u64].to_u64()
             second_bm[b1 >> 6u64] |= 1u64 << (b1 & 63u64)
+            if t.bytes.len() >= 3u64 {
+                let b2 = t.bytes[2u64].to_u64()
+                third_bm[b2 >> 6u64] |= 1u64 << (b2 & 63u64)
+            } else {
+                all_ge3 = false
+            }
             if b0 != 60u64 || (b1 != 124u64 && b1 != 116u64 && b1 != 47u64) {
                 all_lt3 = false
             }
         } else {
+            len1_bm[b0 >> 6u64] |= 1u64 << (b0 & 63u64)
             all_lt3 = false
             all_ge2 = false
+            all_ge3 = false
         }
     }
 
@@ -1164,6 +1212,7 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
     }
 
     let has_second_csr = false
+    let has_third_csr = false
     let bucket_off = Vec.filled(257u64, 0u32)
     let pipe_toks: Vec<AddedToken> = []
     let t_toks: Vec<AddedToken> = []
@@ -1183,8 +1232,27 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
         }
         ADDED_QWEN_LT3
     } else if first_bytes.len() == 1u64 {
-        if all_ge2 {
-            // Sort by (2nd_byte ASC, len DESC) so CSR lookup is O(1) even with 800+ `<...` tokens!
+        if all_ge3 {
+            // Sort by (3rd_byte ASC, len DESC) + 2nd & 3rd byte bitmaps:
+            // rejects `<|im_start|>` on Llama 3 (256 `<|...` tokens) in 1 cycle!
+            has_third_csr = true
+            let counts3 = Vec.filled(256u64, 0u32)
+            for i in 0u64..n {
+                let b2 = raw_toks[i].bytes[2u64].to_u64()
+                counts3.items.set(b2, counts3[b2] + 1u32)
+            }
+            raw_toks.sort_by { a, b =>
+                let c2 = a.bytes[2u64].cmp(b.bytes[2u64])
+                if c2 is .Equal { b.bytes.len().cmp(a.bytes.len()) } else { c2 }
+            }
+            let acc3: u32 = 0u32
+            for b in 0u64..256u64 {
+                bucket_off.items.set(b, acc3)
+                acc3 += counts3[b]
+            }
+            bucket_off.items.set(256u64, acc3)
+        } else if all_ge2 {
+            third_bm = [18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64]
             has_second_csr = true
             let counts2 = Vec.filled(256u64, 0u32)
             for i in 0u64..n {
@@ -1203,6 +1271,7 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
             bucket_off.items.set(256u64, acc2)
         } else {
             second_bm = [18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64]
+            third_bm = [18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64]
             raw_toks.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
             let acc: u32 = 0u32
             for b in 0u64..256u64 {
@@ -1213,6 +1282,9 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
         }
         ADDED_ONE_BYTE
     } else {
+        if !all_ge3 {
+            third_bm = [18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64]
+        }
         raw_toks.sort_by { a, b =>
             let c0 = a.bytes[0u64].cmp(b.bytes[0u64])
             if c0 is .Equal { b.bytes.len().cmp(a.bytes.len()) } else { c0 }
@@ -1231,9 +1303,12 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
         fast_mode: fast_mode,
         has_flags: has_flags,
         has_second_csr: has_second_csr,
+        has_third_csr: has_third_csr,
         first_bytes: move first_bytes,
         first_bitmap: first_bm,
+        len1_bitmap: len1_bm,
         second_bitmap: second_bm,
+        third_bitmap: third_bm,
         bucket_off: move bucket_off,
         tokens: move raw_toks,
         pipe_toks: move pipe_toks,
@@ -1281,6 +1356,9 @@ fn classify_pretok_mode(steps: [PreTokStep], norm_mode: u8) -> u8 {
     if n == 2u64 {
         let s0 = steps[0u64]
         let s1 = steps[1u64]
+        if s0.kind == PT_DIGITS && s0.split && s1.kind == PT_BYTE_LEVEL && !s1.add_prefix_space && s1.use_regex {
+            return PRETOK_DIGITS_GPT2
+        }
         if s0.kind == PT_SPLIT_REGEX && s1.kind == PT_BYTE_LEVEL && !s1.add_prefix_space && !s1.use_regex {
             let ok_iso = (s0.behavior == BEH_ISOLATED && !s0.invert) || (s0.behavior == BEH_REMOVED && s0.invert)
             if ok_iso {
@@ -1397,6 +1475,7 @@ pub fn Tokenizer.from_json_bytes(data: [u8]) -> Tokenizer fails { LoadError } {
     let rank_is_id = true
     let can_split_meta = true
     let can_split_lf = true
+    let can_split_lf_run = true
     let ignore_merges = false
     let byte_fallback = false
     let fuse_unk = false
@@ -1659,6 +1738,25 @@ pub fn Tokenizer.from_json_bytes(data: [u8]) -> Tokenizer fails { LoadError } {
                                 can_split_lf = false
                             }
                         }
+                        if !is_byte_level && can_split_lf_run {
+                            let a_has_lf = for ci in 0u64..raw_a.len() {
+                                if raw_a[ci] == '\n' { break true }
+                            } else { false }
+                            let b_has_lf = for ci in 0u64..raw_b.len() {
+                                if raw_b[ci] == '\n' { break true }
+                            } else { false }
+                            if a_has_lf || b_has_lf {
+                                let a_all_lf = for ci in 0u64..raw_a.len() {
+                                    if raw_a[ci] != '\n' { break false }
+                                } else { true }
+                                let b_all_lf = for ci in 0u64..raw_b.len() {
+                                    if raw_b[ci] != '\n' { break false }
+                                } else { true }
+                                if !a_all_lf || !b_all_lf {
+                                    can_split_lf_run = false
+                                }
+                            }
+                        }
                         if rank_is_id {
                             if id_ab.to_u64() != 256u64 + rank || id_a >= 262144u32 || id_b >= 262144u32 || id_ab >= 262144u32 {
                                 // Switch seamlessly to general (rank, merged_id) pair table!
@@ -1845,6 +1943,7 @@ pub fn Tokenizer.from_json_bytes(data: [u8]) -> Tokenizer fails { LoadError } {
         can_whole_word: can_whole_word,
         can_split_meta: !is_byte_level && can_split_meta,
         can_split_lf: !is_byte_level && byte_fallback && single_byte[10u64] == NO_TOKEN && byte_fb_ids[10u64] != NO_TOKEN && can_split_lf,
+        can_split_lf_run: !is_byte_level && can_split_lf_run,
         ignore_merges: ignore_merges,
         byte_fallback: byte_fallback,
         fuse_unk: fuse_unk,
