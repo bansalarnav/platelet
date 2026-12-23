@@ -165,7 +165,7 @@ fn main() {
         let hf_ids = hf.encode(s.as_str(), &enc_opts).wait().unwrap()[0]
             .ids()
             .to_vec();
-        let ft_ids = ft.encode(s.as_str()).unwrap();
+        let ft_ids = ft.encode_with_special_tokens(s.as_str(), true).unwrap();
         if hf_ids != ft_ids {
             ft_edge_mismatches += 1;
             println!(
@@ -203,7 +203,7 @@ fn main() {
         let hf_ids = hf.encode(text.as_str(), &enc_opts).wait().unwrap()[0]
             .ids()
             .to_vec();
-        let ft_ids = ft.encode(text.as_str()).unwrap();
+        let ft_ids = ft.encode_with_special_tokens(text.as_str(), true).unwrap();
         if hf_ids != ft_ids {
             println!("  WARNING: {name} hf vs ft mismatch! hf_len={} ft_len={}", hf_ids.len(), ft_ids.len());
         }
@@ -220,7 +220,7 @@ fn main() {
             enc[0].ids().len()
         });
         let (ft_med, _ft_p95, _) = bench_single(*warmup, *samples, *iters, || {
-            let ids = ft.encode(black_box(text.as_str())).unwrap();
+            let ids = ft.encode_with_special_tokens(black_box(text.as_str()), true).unwrap();
             ids.len()
         });
 
@@ -274,7 +274,7 @@ fn main() {
     let (ft_b1_med, _, _) = bench_single(5, 11, 5, || {
         let mut total = 0usize;
         for &s in &batch_refs {
-            let ids = ft.encode(black_box(s)).unwrap();
+            let ids = ft.encode_with_special_tokens(black_box(s), true).unwrap();
             total += ids.len();
         }
         total

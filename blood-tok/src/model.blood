@@ -66,6 +66,7 @@ pub struct AddedSet {
     pub count: u64,
     pub fast_mode: u8,
     pub has_flags: bool,
+    pub has_second_csr: bool,
     pub first_bytes: Vec<u8>,
     pub first_bitmap: [u64; 4],
     pub second_bitmap: [u64; 4],
@@ -1116,6 +1117,7 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
             count: 0u64,
             fast_mode: ADDED_EMPTY,
             has_flags: false,
+            has_second_csr: false,
             first_bytes: [],
             first_bitmap: [0u64, 0u64, 0u64, 0u64],
             second_bitmap: [0u64, 0u64, 0u64, 0u64],
@@ -1161,29 +1163,14 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
         }
     }
 
-    // Sort by (first_byte ASC, len DESC) for exact LeftmostLongest CSR buckets!
-    raw_toks.sort_by { a, b =>
-        let c0 = a.bytes[0u64].cmp(b.bytes[0u64])
-        if c0 is .Equal {
-            b.bytes.len().cmp(a.bytes.len())
-        } else {
-            c0
-        }
-    }
-
+    let has_second_csr = false
     let bucket_off = Vec.filled(257u64, 0u32)
-    let acc: u32 = 0u32
-    for b in 0u64..256u64 {
-        bucket_off.items.set(b, acc)
-        acc += counts[b]
-    }
-    bucket_off.items.set(256u64, acc)
-
     let pipe_toks: Vec<AddedToken> = []
     let t_toks: Vec<AddedToken> = []
     let slash_toks: Vec<AddedToken> = []
 
     let fast_mode = if all_lt3 && !has_flags {
+        raw_toks.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
         for i in 0u64..n {
             let b1 = raw_toks[i].bytes[1u64]
             if b1 == '|' {
@@ -1196,20 +1183,54 @@ fn build_added_set(move raw_toks: Vec<AddedToken>) -> AddedSet {
         }
         ADDED_QWEN_LT3
     } else if first_bytes.len() == 1u64 {
-        if !all_ge2 {
+        if all_ge2 {
+            // Sort by (2nd_byte ASC, len DESC) so CSR lookup is O(1) even with 800+ `<...` tokens!
+            has_second_csr = true
+            let counts2 = Vec.filled(256u64, 0u32)
+            for i in 0u64..n {
+                let b1 = raw_toks[i].bytes[1u64].to_u64()
+                counts2.items.set(b1, counts2[b1] + 1u32)
+            }
+            raw_toks.sort_by { a, b =>
+                let c1 = a.bytes[1u64].cmp(b.bytes[1u64])
+                if c1 is .Equal { b.bytes.len().cmp(a.bytes.len()) } else { c1 }
+            }
+            let acc2: u32 = 0u32
+            for b in 0u64..256u64 {
+                bucket_off.items.set(b, acc2)
+                acc2 += counts2[b]
+            }
+            bucket_off.items.set(256u64, acc2)
+        } else {
             second_bm = [18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64]
+            raw_toks.sort_by { a, b => b.bytes.len().cmp(a.bytes.len()) }
+            let acc: u32 = 0u32
+            for b in 0u64..256u64 {
+                bucket_off.items.set(b, acc)
+                acc += counts[b]
+            }
+            bucket_off.items.set(256u64, acc)
         }
         ADDED_ONE_BYTE
-    } else if first_bytes.len() <= 6u64 {
-        ADDED_SMALL_SET
     } else {
-        ADDED_GENERAL
+        raw_toks.sort_by { a, b =>
+            let c0 = a.bytes[0u64].cmp(b.bytes[0u64])
+            if c0 is .Equal { b.bytes.len().cmp(a.bytes.len()) } else { c0 }
+        }
+        let acc: u32 = 0u32
+        for b in 0u64..256u64 {
+            bucket_off.items.set(b, acc)
+            acc += counts[b]
+        }
+        bucket_off.items.set(256u64, acc)
+        if first_bytes.len() <= 6u64 { ADDED_SMALL_SET } else { ADDED_GENERAL }
     }
 
     AddedSet {
         count: n,
         fast_mode: fast_mode,
         has_flags: has_flags,
+        has_second_csr: has_second_csr,
         first_bytes: move first_bytes,
         first_bitmap: first_bm,
         second_bitmap: second_bm,

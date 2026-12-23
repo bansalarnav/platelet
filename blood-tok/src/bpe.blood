@@ -11,11 +11,11 @@ pub const SCACHE_ALLOC: u64 = 32770u64
 pub const SCACHE_TOTAL: u64 = 32834u64
 pub const SCACHE_MAX_FILL: u64 = 11400u64
 
-pub const MCACHE_SLOTS: u64 = 8192u64
-pub const MCACHE_MASK: u64 = 8191u64
-pub const MCACHE_U64S: u64 = 32768u64
-pub const MCACHE_ALLOC: u64 = 32772u64
-pub const MCACHE_MAX_FILL: u64 = 5800u64
+pub const MCACHE_SLOTS: u64 = 4096u64
+pub const MCACHE_MASK: u64 = 4095u64
+pub const MCACHE_U64S: u64 = 16384u64
+pub const MCACHE_ALLOC: u64 = 16388u64
+pub const MCACHE_MAX_FILL: u64 = 2900u64
 
 pub const LCACHE_SLOTS: u64 = 8192u64
 pub const LCACHE_MASK: u64 = 8191u64
@@ -148,10 +148,14 @@ fn scache_insert(mut sess: Session, empty_idx: u64, ckey: u64, v: u64) {
 fn mcache_insert(mut sess: Session, empty_idx: u64, lo: u64, hi: u64, v0: u64, v1: u64) {
     let idx = empty_idx
     if sess.mcache_len >= MCACHE_MAX_FILL {
-        let mc = sess.mcache.view_of_mut()
-        std.slice.fill(mut mc, 0u64)
-        sess.mcache_len = 0u64
-        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 51u64) & MCACHE_MASK
+        // Direct home-slot overwrite instead of wiping the whole cache (zero thrashing on Gemma 2 / Mistral!)
+        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 52u64) & MCACHE_MASK
+        let slot = idx << 2u64
+        sess.mcache.items.set(slot, lo)
+        sess.mcache.items.set(slot + 1u64, hi)
+        sess.mcache.items.set(slot + 2u64, v0)
+        sess.mcache.items.set(slot + 3u64, v1)
+        return
     }
     let slot = idx << 2u64
     sess.mcache.items.set(slot, lo)
@@ -520,7 +524,7 @@ pub fn encode_piece_sess_ool(
         let tail_len = len - 8u64
         let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(seg, start + 8u64, tail_len) }
         let hi = (len << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 51u64) & MCACHE_MASK
+        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> 52u64) & MCACHE_MASK
         if tok.vocab_size <= 262144u64 {
             let slot = idx << 2u64
             if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
