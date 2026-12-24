@@ -2,21 +2,25 @@ namespace qwen3_tok
 
 // Open-addressed pretoken caches. `scache` holds pieces of 1..=7 bytes (16B slots), `mcache`
 // 8..=15 bytes (32B slots), `lcache` 16..=128 bytes. All start small so short texts stay in L2.
-// When one passes 70% full the session moves to the big sizes: evicting instead made varied text
-// over 1 MB re-run BPE constantly. The sizes are constants so the SIMD loops, compiled once per
-// size, need no bounds checks. `scache` ends with 2 sentinel words and 64 space-run slots.
+// Each table grows on its own when it passes 70% full: to 64k slots first, then doubling up to 256k.
+// Evicting instead made varied text over 1 MB re-run BPE constantly, and growing straight to 256k
+// cost speed because lookups then miss L2 and L3 more often. The SIMD loops are compiled with
+// constant sizes for the three common shapes, which is up to 10% faster than reading the sizes at
+// run time. `scache` ends with 2 sentinel words and 64 space-run slots.
 pub const CACHE_SLOTS: u64 = 16384u64
 pub const CACHE_SHIFT: u64 = 50u64
 pub const CACHE_MASK: u64 = 16383u64
 pub const SCACHE_ALLOC: u64 = 32770u64
 pub const MCACHE_ALLOC: u64 = 65540u64
-pub const BIG_CACHE_SLOTS: u64 = 262144u64
-pub const BIG_CACHE_SHIFT: u64 = 46u64
-pub const BIG_CACHE_MASK: u64 = 262143u64
-pub const BIG_SCACHE_ALLOC: u64 = 524290u64
-pub const BIG_MCACHE_ALLOC: u64 = 1048580u64
+pub const MID_CACHE_SHIFT: u64 = 48u64
+pub const MID_CACHE_MASK: u64 = 65535u64
+pub const MID_SCACHE_ALLOC: u64 = 131074u64
+pub const MID_MCACHE_ALLOC: u64 = 262148u64
+pub const WIDE_CACHE_SHIFT: u64 = 47u64
+pub const WIDE_CACHE_MASK: u64 = 131071u64
+pub const WIDE_SCACHE_ALLOC: u64 = 262146u64
+pub const MAX_CACHE_MASK: u64 = 262143u64
 pub const LCACHE_SLOTS: u64 = 8192u64
-pub const BIG_LCACHE_SLOTS: u64 = 262144u64
 
 /// `lcache` metadata packs byte offset (24 bits), byte length (8), token offset (24), token count (8).
 pub const LTOKS_MAX: u64 = 4194304u64
@@ -38,11 +42,13 @@ pub struct Session {
     pub norm_buf: Vec<u8>,
     /// Tokens per 1024 input bytes seen by the last sizeable encode, used to size outputs.
     pub density: u64,
-    /// Whether the caches are at the big size, and the matching index shifts and masks.
-    pub big: bool,
+    /// Index shifts, masks and entry limits for the current cache sizes.
     pub c_shift: u64,
     pub c_mask: u64,
     pub c_max_fill: u64,
+    pub m_shift: u64,
+    pub m_mask: u64,
+    pub m_max_fill: u64,
     pub l_shift: u64,
     pub l_mask: u64,
     pub l_max_fill: u64,
@@ -64,10 +70,12 @@ pub fn Session.new() -> Session {
         chunk_out: Vec.filled(1024u64, 0u32),
         norm_buf: Vec.with_capacity_u8(4096u64),
         density: 288u64,
-        big: false,
         c_shift: CACHE_SHIFT,
         c_mask: CACHE_MASK,
         c_max_fill: 11400u64,
+        m_shift: CACHE_SHIFT,
+        m_mask: CACHE_MASK,
+        m_max_fill: 11400u64,
         l_shift: 51u64,
         l_mask: LCACHE_SLOTS - 1u64,
         l_max_fill: 5800u64,
@@ -88,63 +96,104 @@ pub fn Session.out_capacity(sess: Session, n: u64) -> u64 {
 /// `scache`/`mcache` values point into `l_toks`, so filling that drops every table.
 @inline(always)
 pub fn Session.recycle_if_full(mut sess: Session) {
-    if !sess.big && (sess.scache_len >= sess.c_max_fill || sess.mcache_len >= sess.c_max_fill || sess.lcache_len >= sess.l_max_fill) {
-        sess.grow()
+    if sess.scache_len >= sess.c_max_fill && sess.c_mask < MAX_CACHE_MASK {
+        sess.grow_scache()
+    }
+    if sess.mcache_len >= sess.m_max_fill && sess.m_mask < MAX_CACHE_MASK {
+        sess.grow_mcache()
+    }
+    if sess.lcache_len >= sess.l_max_fill && sess.l_mask < MAX_CACHE_MASK {
+        sess.grow_lcache()
     }
     if sess.l_toks.len() + 256u64 >= LTOKS_MAX || sess.lcache_len >= sess.l_max_fill || sess.l_bytes.len() + 256u64 >= LBYTES_MAX {
         sess.recycle()
     }
 }
 
-/// Rehashes every cache into the big size, keeping all entries.
+/// Entries in a `scache` whose index mask is `mask`, not counting the space-run slots.
+@inline(always)
+@overflow(wrap)
+pub fn scache_alloc(mask: u64) -> u64 { (mask << 1u64) + 4u64 }
+
+/// Entries in an `mcache` whose index mask is `mask`.
+@inline(always)
+@overflow(wrap)
+pub fn mcache_alloc(mask: u64) -> u64 { (mask << 2u64) + 8u64 }
+
+/// Rehashes `scache` into its next size, keeping all entries.
 @cold
 @overflow(wrap)
-fn Session.grow(mut sess: Session) {
-    let sc: Vec<u64> = Vec.filled(BIG_SCACHE_ALLOC + 64u64, 0u64)
-    for i in 0u64..CACHE_SLOTS {
+fn Session.grow_scache(mut sess: Session) {
+    let slots = sess.c_mask + 1u64
+    let step = if slots == CACHE_SLOTS { 2u64 } else { 1u64 }
+    let mask = (slots << step) - 1u64
+    let shift = sess.c_shift - step
+    let sc: Vec<u64> = Vec.filled(scache_alloc(mask) + 64u64, 0u64)
+    for i in 0u64..slots {
         let key = sess.scache[i << 1u64]
         if key == 0u64 { continue }
-        let idx = (key.wrapping_mul(5871781006564002453u64) >> BIG_CACHE_SHIFT) & BIG_CACHE_MASK
-        while sc[idx << 1u64] != 0u64 { idx = (idx + 1u64) & BIG_CACHE_MASK }
+        let idx = (key.wrapping_mul(5871781006564002453u64) >> shift) & mask
+        while sc[idx << 1u64] != 0u64 { idx = (idx + 1u64) & mask }
         sc.items.set(idx << 1u64, key)
         sc.items.set((idx << 1u64) + 1u64, sess.scache[(i << 1u64) + 1u64])
     }
     for i in 0u64..64u64 {
-        sc.items.set(BIG_SCACHE_ALLOC + i, sess.scache[SCACHE_ALLOC + i])
+        sc.items.set(scache_alloc(mask) + i, sess.scache[scache_alloc(sess.c_mask) + i])
     }
-    let mc: Vec<u64> = Vec.filled(BIG_MCACHE_ALLOC, 0u64)
-    for i in 0u64..CACHE_SLOTS {
+    sess.scache = move sc
+    sess.c_shift = shift
+    sess.c_mask = mask
+    sess.c_max_fill = (mask + 1u64) * 7u64 / 10u64
+}
+
+/// Rehashes `mcache` into its next size, keeping all entries.
+@cold
+@overflow(wrap)
+fn Session.grow_mcache(mut sess: Session) {
+    let slots = sess.m_mask + 1u64
+    let step = if slots == CACHE_SLOTS { 2u64 } else { 1u64 }
+    let mask = (slots << step) - 1u64
+    let shift = sess.m_shift - step
+    let mc: Vec<u64> = Vec.filled(mcache_alloc(mask), 0u64)
+    for i in 0u64..slots {
         let from = i << 2u64
         let lo = sess.mcache[from]
         let hi = sess.mcache[from + 1u64]
         if hi == 0u64 { continue }
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> BIG_CACHE_SHIFT) & BIG_CACHE_MASK
-        while mc[(idx << 2u64) + 1u64] != 0u64 { idx = (idx + 1u64) & BIG_CACHE_MASK }
+        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> shift) & mask
+        while mc[(idx << 2u64) + 1u64] != 0u64 { idx = (idx + 1u64) & mask }
         let to = idx << 2u64
         mc.items.set(to, lo)
         mc.items.set(to + 1u64, hi)
         mc.items.set(to + 2u64, sess.mcache[from + 2u64])
         mc.items.set(to + 3u64, sess.mcache[from + 3u64])
     }
-    let lc: Vec<u64> = Vec.filled(BIG_LCACHE_SLOTS << 1u64, 0u64)
-    for i in 0u64..LCACHE_SLOTS {
+    sess.mcache = move mc
+    sess.m_shift = shift
+    sess.m_mask = mask
+    sess.m_max_fill = (mask + 1u64) * 7u64 / 10u64
+}
+
+/// Rehashes `lcache` into a table twice as large, keeping all entries.
+@cold
+@overflow(wrap)
+fn Session.grow_lcache(mut sess: Session) {
+    let slots = sess.l_mask + 1u64
+    let mask = (slots << 1u64) - 1u64
+    let shift = sess.l_shift - 1u64
+    let lc: Vec<u64> = Vec.filled((mask + 1u64) << 1u64, 0u64)
+    for i in 0u64..slots {
         let tag = sess.lcache[i << 1u64]
         if tag == 0u64 { continue }
-        let idx = (tag >> 46u64) & (BIG_LCACHE_SLOTS - 1u64)
-        while lc[idx << 1u64] != 0u64 { idx = (idx + 1u64) & (BIG_LCACHE_SLOTS - 1u64) }
+        let idx = (tag >> shift) & mask
+        while lc[idx << 1u64] != 0u64 { idx = (idx + 1u64) & mask }
         lc.items.set(idx << 1u64, tag)
         lc.items.set((idx << 1u64) + 1u64, sess.lcache[(i << 1u64) + 1u64])
     }
-    sess.scache = move sc
-    sess.mcache = move mc
     sess.lcache = move lc
-    sess.big = true
-    sess.c_shift = BIG_CACHE_SHIFT
-    sess.c_mask = BIG_CACHE_MASK
-    sess.c_max_fill = 183000u64
-    sess.l_shift = 46u64
-    sess.l_mask = BIG_LCACHE_SLOTS - 1u64
-    sess.l_max_fill = 183000u64
+    sess.l_shift = shift
+    sess.l_mask = mask
+    sess.l_max_fill = (mask + 1u64) * 7u64 / 10u64
 }
 
 @cold
@@ -154,9 +203,9 @@ fn Session.recycle(mut sess: Session) {
     sess.l_bytes.clear()
     if sess.l_toks.len() + 256u64 >= LTOKS_MAX {
         sess.l_toks.clear()
-        sess.scache = Vec.filled(if sess.big { BIG_SCACHE_ALLOC } else { SCACHE_ALLOC } + 64u64, 0u64)
+        sess.scache = Vec.filled(scache_alloc(sess.c_mask) + 64u64, 0u64)
         sess.scache_len = 0u64
-        sess.mcache = Vec.filled(if sess.big { BIG_MCACHE_ALLOC } else { MCACHE_ALLOC }, 0u64)
+        sess.mcache = Vec.filled(mcache_alloc(sess.m_mask), 0u64)
         sess.mcache_len = 0u64
     }
 }
@@ -303,9 +352,9 @@ fn scache_insert(mut sess: Session, empty_idx: u64, ckey: u64, v: u64) {
 @overflow(wrap)
 fn mcache_insert(mut sess: Session, empty_idx: u64, lo: u64, hi: u64, v0: u64, v1: u64) {
     let idx = empty_idx
-    if sess.mcache_len >= sess.c_max_fill {
+    if sess.mcache_len >= sess.m_max_fill {
         // Direct home-slot overwrite instead of wiping the whole cache (zero thrashing on Gemma 2 / Mistral!)
-        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.c_shift) & sess.c_mask
+        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.m_shift) & sess.m_mask
         let slot = idx << 2u64
         sess.mcache.items.set(slot, lo)
         sess.mcache.items.set(slot + 1u64, hi)
@@ -566,7 +615,7 @@ pub fn encode_med_slow(
                     return
                 }
                 if slot_hi == 0u64 { break }
-                idx = (idx + 1u64) & sess.c_mask
+                idx = (idx + 1u64) & sess.m_mask
             }
         }
     }
@@ -703,7 +752,7 @@ pub fn encode_long_piece(
                     v
                 }
                 if sv != 0u64 {
-                    sess.scache.items.set(if sess.big { BIG_SCACHE_ALLOC } else { SCACHE_ALLOC } + len, sv)
+                    sess.scache.items.set(scache_alloc(sess.c_mask) + len, sv)
                 }
             }
         }
@@ -776,7 +825,7 @@ pub fn encode_piece_sess_ool(
         let tail_len = len - 8u64
         let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(seg, start + 8u64, tail_len) }
         let hi = (len << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.c_shift) & sess.c_mask
+        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.m_shift) & sess.m_mask
         if tok.vocab_size <= 262144u64 {
             let slot = idx << 2u64
             if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
