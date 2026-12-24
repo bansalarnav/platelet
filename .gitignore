@@ -6,6 +6,6 @@
 *.profdata
 
 # Downloaded model weights / tokenizer.json files (large HF assets)
-data/tokenizer.json
-data/tokenizer_config.json
-data/models/
+benchmarks/data/tokenizer.json
+benchmarks/data/tokenizer_config.json
+benchmarks/data/models/

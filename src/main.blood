@@ -465,7 +465,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Loa
         return 0u8
     }
     if args.len() > 0u64 && args[0u64] == "--verify-all" {
-        let data_dir = if args.len() > 1u64 { args[1u64] } else { "data" }
+        let data_dir = if args.len() > 1u64 { args[1u64] } else { "benchmarks/data" }
         let edge_raw = std.sys.Fs.read_text("$data_dir/corpus/edge_cases.json") catch { _ => fail LoadError { msg: "read edge_cases.json" } }
         let edges: Vec<str> = std.json.decode(edge_raw) catch { _ => fail LoadError { msg: "decode edge_cases.json" } }
         let short_data = std.sys.Fs.read("$data_dir/corpus/short_prompt.txt") catch { _ => fail LoadError { msg: "read short" } }
@@ -491,7 +491,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Loa
         return 1u8
     }
 
-    let data_dir = if args.len() > 0u64 { args[0u64] } else { "data" }
+    let data_dir = if args.len() > 0u64 { args[0u64] } else { "benchmarks/data" }
     let do_diag = args.len() > 1u64 && args[1u64] == "--diag"
 
     let t0 = std.perf.now_ns()

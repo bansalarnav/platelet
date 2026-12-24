@@ -82,7 +82,7 @@ fn main() {
     let data_dir = args
         .get(1)
         .cloned()
-        .unwrap_or_else(|| "../data".to_string());
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../data").to_string());
     let dump_truth = args.iter().any(|a| a == "--dump-truth");
     let mut tok_path = format!("{data_dir}/tokenizer.json");
     let mut truth_dir = format!("{data_dir}/truth");

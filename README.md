@@ -16,22 +16,24 @@ This writes `./platelet`, the test and benchmark program.
 
 ## Test
 
-`data/tokenizer.json` (Qwen3) and `data/models/*.json` are not in git because they are large. Download
-them from Hugging Face first. The saved output for the non-Qwen models lives in `data/models/truth/`, also not
-in git. `platelet-bench data --tok MODEL.json --truth-dir data/models/truth/NAME --only-dump` creates it.
+`benchmarks/data/tokenizer.json` (Qwen3) and `benchmarks/data/models/*.json` are not in git because they are large. Download
+them from Hugging Face first. The saved output for the non-Qwen models lives in `benchmarks/data/models/truth/`, also not
+in git. `benchmarks/rust-bench/target/release/platelet-bench benchmarks/data --tok MODEL.json --truth-dir benchmarks/data/models/truth/NAME --only-dump` creates it.
 
-    ./platelet --verify-all        # 7 models against saved Hugging Face output
-    fuzz/run.sh 1                  # generated text against Hugging Face, every model
-    fuzz/run.sh 1 --big            # same, with enough text to grow the caches
+    ./platelet --verify-all                  # 7 models against saved Hugging Face output
+    benchmarks/fuzz/run.sh 1                  # generated text against Hugging Face, every model
+    benchmarks/fuzz/run.sh 1 --big            # same, with enough text to grow the caches
 
 The fuzz script needs the Rust comparison program:
 
-    cd rust-bench && RUSTFLAGS="-C target-cpu=native" cargo build --release
+    RUSTFLAGS="-C target-cpu=native" cargo build --release --manifest-path benchmarks/rust-bench/Cargo.toml
 
 ## Benchmark
 
+The comparison runner, fuzz scripts, corpus and reference outputs live in `benchmarks/`.
+
     ./platelet --bench-1t TOKENIZER TEXT
-    FASTOKENS_BPE_THREADS=1 rust-bench/target/release/platelet-bench --bench-1t TOKENIZER TEXT
+    FASTOKENS_BPE_THREADS=1 benchmarks/rust-bench/target/release/platelet-bench --bench-1t TOKENIZER TEXT
 
 `FASTOKENS_BPE_THREADS=1` matters: without it fastokens splits large texts across threads.
 
