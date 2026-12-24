@@ -1,4 +1,4 @@
-namespace qwen3_tok
+namespace platelet
 
 // Open-addressed pretoken caches. `scache` holds pieces of 1..=7 bytes (16B slots), `mcache`
 // 8..=15 bytes (32B slots), `lcache` 16..=128 bytes. All start small so short texts stay in L2.

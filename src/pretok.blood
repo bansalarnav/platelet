@@ -1,4 +1,4 @@
-namespace qwen3_tok
+namespace platelet
 
 const ASCII_CLS: [u8; 256] = [
     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 4u8, 5u8, 4u8, 4u8, 5u8, 0u8, 0u8,

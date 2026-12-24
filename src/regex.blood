@@ -1,4 +1,4 @@
-namespace qwen3_tok
+namespace platelet
 
 // Clean pure-Blood Unicode backtracking regex engine for arbitrary unseen BPE `Split(Regex)` patterns!
 // Supports: literals, `.`, `\r\n\t\f\v\xXX\uXXXX\u{XXXX}`, `\s\S\d\D\w\W`, `\p{L,Lu,Ll,Lt,Lm,Lo,M,N,P,S,Z}`, `\P{...}`,

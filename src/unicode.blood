@@ -1,4 +1,4 @@
-namespace qwen3_tok
+namespace platelet
 
 // Auto-generated Unicode category (\p{L}, \p{N}, \s) and NFC tables.
 // Category values: 0=Other, 1=Letter, 2=Number, 3=Whitespace
