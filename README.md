@@ -6,16 +6,9 @@ A fast BPE tokenizer in pure, safe [Blood](https://blood-lang.org). It loads a H
 Checked token-for-token on Qwen3, Llama 3, GPT-2, GPT-4o, DeepSeek V3, Mistral v3, Gemma 2, OLMo 2,
 SmolLM2 and StarCoder2.
 
-## Build
+## Use it
 
 Needs Blood 0.0.19, Clang 16+ and a CPU with AVX2.
-
-    blood build platelet_bench.main --opt=3 --lto=full -o platelet
-
-This writes `./platelet`, the test and benchmark program. Its source is in `benchmarks/blood-bench/`, and the library
-is in `src/`.
-
-## Use it from Blood
 
 There are no tagged releases yet, so add platelet at a commit (the full 40-character SHA):
 
@@ -75,6 +68,11 @@ Then check and build it:
 The other `pub` functions are internals and the thread pools used by the benchmarks.
 
 ## Test
+
+platelet is a library, so you only need this part to work on it. Tests and benchmarks share one program, in
+`benchmarks/blood-bench/`. This builds it as `./platelet`:
+
+    blood build platelet_bench.main --opt=3 --lto=full -o platelet
 
 `benchmarks/data/tokenizer.json` (Qwen3) and `benchmarks/data/models/*.json` are not in git because they are large. Download
 them from Hugging Face first. The saved output for the non-Qwen models lives in `benchmarks/data/models/truth/`, also not
