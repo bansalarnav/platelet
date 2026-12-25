@@ -10,9 +10,10 @@ SmolLM2 and StarCoder2.
 
 Needs Blood 0.0.19, Clang 16+ and a CPU with AVX2.
 
-    blood build --opt=3 --lto=full
+    blood build platelet_bench.main --opt=3 --lto=full -o platelet
 
-This writes `./platelet`, the test and benchmark program.
+This writes `./platelet`, the test and benchmark program. Its source is in `benchmarks/blood-bench/`, and the library
+is in `src/`.
 
 ## Use it from Blood
 
@@ -43,12 +44,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { platelet.LoadErr
 }
 ```
 
-Check and build it by name:
+Then check and build it:
 
-    blood check app
+    blood check
     blood build --opt=3 --lto=full -o app
-
-A bare `blood check` also checks platelet's own test program and fails, because that program needs more than `Fs`.
 
 ### API
 
@@ -141,3 +140,7 @@ For one text on one thread:
 
 On texts of several MB, `GLIBC_TUNABLES=glibc.malloc.hugetlb=1` turns on huge pages and was 10-20%
 faster on one thread for most models.
+
+## License
+
+[MIT](LICENSE)

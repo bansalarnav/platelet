@@ -1,0 +1,5 @@
+Package {
+    name: "platelet_bench"
+    entry: "platelet_bench.main"
+    deps: [Dep { name: "platelet", source: .Path { path: "../.." } }]
+}
