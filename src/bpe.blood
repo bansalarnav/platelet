@@ -1,36 +1,53 @@
 namespace platelet
 
-// Open-addressed pretoken caches. `scache` holds pieces of 1..=7 bytes (16B slots), `mcache`
-// 8..=15 bytes (32B slots), `lcache` 16..=128 bytes. All start small so short texts stay in L2.
-// Each table grows on its own when it passes 70% full: to 64k slots first, then doubling up to 256k.
-// Evicting instead made varied text over 1 MB re-run BPE constantly, and growing straight to 256k
-// cost speed because lookups then miss L2 and L3 more often. The SIMD loops are compiled with
-// constant sizes for the three common shapes, which is up to 10% faster than reading the sizes at
-// run time. `scache` ends with 2 sentinel words and 64 space-run slots.
-pub const CACHE_SLOTS: u64 = 16384u64
-pub const CACHE_SHIFT: u64 = 50u64
-pub const CACHE_MASK: u64 = 16383u64
-pub const SCACHE_ALLOC: u64 = 32770u64
-pub const MCACHE_ALLOC: u64 = 65540u64
-pub const MID_CACHE_SHIFT: u64 = 48u64
-pub const MID_CACHE_MASK: u64 = 65535u64
-pub const MID_SCACHE_ALLOC: u64 = 131074u64
-pub const MID_MCACHE_ALLOC: u64 = 262148u64
-pub const WIDE_CACHE_SHIFT: u64 = 47u64
-pub const WIDE_CACHE_MASK: u64 = 131071u64
-pub const WIDE_SCACHE_ALLOC: u64 = 262146u64
-pub const MAX_CACHE_MASK: u64 = 262143u64
+// Open-addressed caches of already-encoded pieces: `pcache` holds 1..=15 bytes, `lcache` 16..=128.
+// Both grow as they fill, because evicting made varied text over 1 MB re-run BPE constantly.
+//
+// `pcache` keys are padded with 0xFF, which valid UTF-8 never contains, so they need no length and
+// comparing them does not branch on it. For more than 3 tokens a slot holds an offset into `l_toks`
+// instead, and `MANY_TOKS` in its key makes the fast comparison fail.
+pub const PCACHE_SHIFT: u64 = 48u64
+pub const MIN_PCACHE_SHIFT: u64 = 45u64
+pub const HASH_MUL: u64 = 11400714819323198485u64
+pub const MANY_TOKS: u64 = 1u64 << 60u64
 pub const LCACHE_SLOTS: u64 = 8192u64
+pub const MAX_LCACHE_MASK: u64 = 262143u64
+
+/// Most pieces found by one scan.
+pub const SCAN_PIECES: u64 = 512u64
+/// Room for the tokens of one batch, and the fill up to which one more piece (128 tokens) still fits.
+pub const CHUNK_TOKS: u64 = 2048u64
+pub const CHUNK_FULL: u64 = 1912u64
+/// The scanners read whole windows, so the last bytes of a text are copied to a padded buffer.
+pub const PAD_LEN: u64 = 80u64
+
+/// `KEY_PAD[len + 8]` and `KEY_PAD[len]` pad the first and second 8 bytes of a piece of up to 15 bytes.
+pub const KEY_PAD: [u64; 24] = [
+    18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64,
+    18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64, 18446744073709551615u64,
+    18446744073709551615u64, 18446744073709551360u64, 18446744073709486080u64, 18446744073692774400u64,
+    18446744069414584320u64, 18446742974197923840u64, 18446462598732840960u64, 18374686479671623680u64,
+    0u64, 0u64, 0u64, 0u64,
+    0u64, 0u64, 0u64, 0u64,
+]
 
 /// `lcache` metadata packs byte offset (24 bits), byte length (8), token offset (24), token count (8).
 pub const LTOKS_MAX: u64 = 4194304u64
 pub const LBYTES_MAX: u64 = 16777216u64
 
+@align(32)
+@derive(Copy)
+pub struct Slot {
+    pub lo: u64,
+    pub hi: u64,
+    pub toks: simd<u32, 4>,
+}
+
 pub struct Session {
-    pub scache: Vec<u64>,
-    pub scache_len: u64,
-    pub mcache: Vec<u64>,
-    pub mcache_len: u64,
+    pub pcache: Vec<Slot>,
+    pub pcache_len: u64,
+    pub p_shift: u64,
+    pub p_max_fill: u64,
     pub lcache: Vec<u64>,
     pub lcache_len: u64,
     pub l_bytes: Vec<u8>,
@@ -39,27 +56,41 @@ pub struct Session {
     pub s_ranks: Vec<u32>,
     pub s_pairs: Vec<u64>,
     pub chunk_out: Vec<u32>,
+    pub ends: Vec<u32>,
+    /// The positions of the set bits of every byte value, then a row of 8s.
+    pub bit_positions: Vec<simd<u32, 8>>,
+    pub pad: Vec<u8>,
     pub norm_buf: Vec<u8>,
     /// Tokens per 1024 input bytes seen by the last sizeable encode, used to size outputs.
     pub density: u64,
-    /// Index shifts, masks and entry limits for the current cache sizes.
-    pub c_shift: u64,
-    pub c_mask: u64,
-    pub c_max_fill: u64,
-    pub m_shift: u64,
-    pub m_mask: u64,
-    pub m_max_fill: u64,
     pub l_shift: u64,
     pub l_mask: u64,
     pub l_max_fill: u64,
 }
 
+fn bit_positions() -> Vec<simd<u32, 8>> {
+    let table: Vec<simd<u32, 8>> = Vec.with_capacity(256u64)
+    for byte in 0u64..256u64 {
+        let at: [u32; 8] = [0u32; 8]
+        let n: u64 = 0u64
+        for bit in 0u32..8u32 {
+            if ((byte >> bit.to_u64()) & 1u64) != 0u64 {
+                at[n] = bit
+                n += 1u64
+            }
+        }
+        table.push(std.simd.u32x8.from_array(at))
+    }
+    table.push(std.simd.u32x8.splat(8u32))
+    table
+}
+
 pub fn Session.new() -> Session {
     Session {
-        scache: Vec.filled(SCACHE_ALLOC + 64u64, 0u64),
-        scache_len: 0u64,
-        mcache: Vec.filled(MCACHE_ALLOC, 0u64),
-        mcache_len: 0u64,
+        pcache: empty_pcache(PCACHE_SHIFT),
+        pcache_len: 0u64,
+        p_shift: PCACHE_SHIFT,
+        p_max_fill: 16384u64,
         lcache: Vec.filled(LCACHE_SLOTS << 1u64, 0u64),
         lcache_len: 0u64,
         l_bytes: Vec.with_capacity_u8(65536u64),
@@ -67,15 +98,12 @@ pub fn Session.new() -> Session {
         s_ids: Vec.filled(64u64, 0u32),
         s_ranks: Vec.filled(64u64, NO_TOKEN),
         s_pairs: Vec.filled(64u64, NO_PAIR_GEN),
-        chunk_out: Vec.filled(1024u64, 0u32),
+        chunk_out: Vec.filled(CHUNK_TOKS, 0u32),
+        ends: Vec.filled(SCAN_PIECES + 16u64, 0u32),
+        bit_positions: bit_positions(),
+        pad: Vec.zeroed_u8(PAD_LEN * 2u64),
         norm_buf: Vec.with_capacity_u8(4096u64),
         density: 288u64,
-        c_shift: CACHE_SHIFT,
-        c_mask: CACHE_MASK,
-        c_max_fill: 11400u64,
-        m_shift: CACHE_SHIFT,
-        m_mask: CACHE_MASK,
-        m_max_fill: 11400u64,
         l_shift: 51u64,
         l_mask: LCACHE_SLOTS - 1u64,
         l_max_fill: 5800u64,
@@ -90,19 +118,16 @@ pub fn Session.out_capacity(sess: Session, n: u64) -> u64 {
     ((n * sess.density) >> 10u64) + (n >> 5u64) + 64u64
 }
 
-/// Grows full caches, then recycles pools that are nearly full. Must run before a slot index is
-/// computed, since both invalidate indexes.
+/// Grows full caches, then recycles pools that are nearly full. Must run before a slot is looked up,
+/// since both invalidate slots.
 /// Without this a long-lived session stops caching for good.
-/// `scache`/`mcache` values point into `l_toks`, so filling that drops every table.
+/// `pcache` slots point into `l_toks`, so filling that drops every table.
 @inline(always)
 pub fn Session.recycle_if_full(mut sess: Session) {
-    if sess.scache_len >= sess.c_max_fill && sess.c_mask < MAX_CACHE_MASK {
-        sess.grow_scache()
+    if sess.pcache_len >= sess.p_max_fill && sess.p_shift > MIN_PCACHE_SHIFT {
+        sess.grow_pcache()
     }
-    if sess.mcache_len >= sess.m_max_fill && sess.m_mask < MAX_CACHE_MASK {
-        sess.grow_mcache()
-    }
-    if sess.lcache_len >= sess.l_max_fill && sess.l_mask < MAX_CACHE_MASK {
+    if sess.lcache_len >= sess.l_max_fill && sess.l_mask < MAX_LCACHE_MASK {
         sess.grow_lcache()
     }
     if sess.l_toks.len() + 256u64 >= LTOKS_MAX || sess.lcache_len >= sess.l_max_fill || sess.l_bytes.len() + 256u64 >= LBYTES_MAX {
@@ -110,68 +135,105 @@ pub fn Session.recycle_if_full(mut sess: Session) {
     }
 }
 
-/// Entries in a `scache` whose index mask is `mask`, not counting the space-run slots.
-@inline(always)
-@overflow(wrap)
-pub fn scache_alloc(mask: u64) -> u64 { (mask << 1u64) + 4u64 }
-
-/// Entries in an `mcache` whose index mask is `mask`.
-@inline(always)
-@overflow(wrap)
-pub fn mcache_alloc(mask: u64) -> u64 { (mask << 2u64) + 8u64 }
-
-/// Rehashes `scache` into its next size, keeping all entries.
-@cold
-@overflow(wrap)
-fn Session.grow_scache(mut sess: Session) {
-    let slots = sess.c_mask + 1u64
-    let step = if slots == CACHE_SLOTS { 2u64 } else { 1u64 }
-    let mask = (slots << step) - 1u64
-    let shift = sess.c_shift - step
-    let sc: Vec<u64> = Vec.filled(scache_alloc(mask) + 64u64, 0u64)
-    for i in 0u64..slots {
-        let key = sess.scache[i << 1u64]
-        if key == 0u64 { continue }
-        let idx = (key.wrapping_mul(5871781006564002453u64) >> shift) & mask
-        while sc[idx << 1u64] != 0u64 { idx = (idx + 1u64) & mask }
-        sc.items.set(idx << 1u64, key)
-        sc.items.set((idx << 1u64) + 1u64, sess.scache[(i << 1u64) + 1u64])
-    }
-    for i in 0u64..64u64 {
-        sc.items.set(scache_alloc(mask) + i, sess.scache[scache_alloc(sess.c_mask) + i])
-    }
-    sess.scache = move sc
-    sess.c_shift = shift
-    sess.c_mask = mask
-    sess.c_max_fill = (mask + 1u64) * 7u64 / 10u64
+pub fn empty_pcache(shift: u64) -> Vec<Slot> {
+    Vec.filled(1u64 << (64u64 - shift), Slot { lo: 0u64, hi: 0u64, toks: std.simd.u32x4.splat(0u32) })
 }
 
-/// Rehashes `mcache` into its next size, keeping all entries.
+@inline(always)
+@overflow(wrap)
+pub fn pcache_home(lo: u64, hi: u64, shift: u64) -> u64 {
+    ((hi.wrapping_mul(HASH_MUL) ^ lo).wrapping_mul(HASH_MUL)) >> shift
+}
+
+/// The slot holding a piece, or the empty slot where it belongs.
+@inline(always)
+@overflow(wrap)
+pub fn pcache_find(pc: [Slot], lo: u64, hi: u64, shift: u64) -> (bool, u64) {
+    let slot = pcache_home(lo, hi, shift)
+    loop {
+        let s_hi = pc[slot].hi
+        if (s_hi | MANY_TOKS) == hi && pc[slot].lo == lo { return (true, slot) }
+        if s_hi == 0u64 { return (false, slot) }
+        slot += 1u64
+        if slot >= pc.len() { slot = 0u64 }
+    }
+}
+
+/// Rehashes `pcache` into its next size, keeping all entries.
 @cold
 @overflow(wrap)
-fn Session.grow_mcache(mut sess: Session) {
-    let slots = sess.m_mask + 1u64
-    let step = if slots == CACHE_SLOTS { 2u64 } else { 1u64 }
-    let mask = (slots << step) - 1u64
-    let shift = sess.m_shift - step
-    let mc: Vec<u64> = Vec.filled(mcache_alloc(mask), 0u64)
-    for i in 0u64..slots {
-        let from = i << 2u64
-        let lo = sess.mcache[from]
-        let hi = sess.mcache[from + 1u64]
-        if hi == 0u64 { continue }
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> shift) & mask
-        while mc[(idx << 2u64) + 1u64] != 0u64 { idx = (idx + 1u64) & mask }
-        let to = idx << 2u64
-        mc.items.set(to, lo)
-        mc.items.set(to + 1u64, hi)
-        mc.items.set(to + 2u64, sess.mcache[from + 2u64])
-        mc.items.set(to + 3u64, sess.mcache[from + 3u64])
+fn Session.grow_pcache(mut sess: Session) {
+    let shift = sess.p_shift - 1u64
+    let pc = empty_pcache(shift)
+    for from in 0u64..sess.pcache.len() {
+        let e = sess.pcache[from]
+        if e.hi != 0u64 {
+            let (_, to) = pcache_find(pc, e.lo, e.hi | MANY_TOKS, shift)
+            pc[to] = e
+        }
     }
-    sess.mcache = move mc
-    sess.m_shift = shift
-    sess.m_mask = mask
-    sess.m_max_fill = (mask + 1u64) * 7u64 / 10u64
+    sess.pcache = move pc
+    sess.p_shift = shift
+    let slots = 1u64 << (64u64 - shift)
+    sess.p_max_fill = if shift > MIN_PCACHE_SHIFT { slots >> 2u64 } else { slots * 7u64 / 10u64 }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Session.pcache_store(mut sess: Session, empty: u64, lo: u64, hi: u64, out: [u32], before: u64) {
+    let cnt = out.len() - before
+    if cnt == 0u64 { return }
+    let slot = empty
+    if sess.pcache_len >= sess.p_max_fill {
+        // Full at its largest size: replace whatever is in the first slot.
+        slot = pcache_home(lo, hi, sess.p_shift)
+    } else {
+        sess.pcache_len += 1u64
+    }
+    let t0 = out[before]
+    let t1: u32 = 0u32
+    let t2: u32 = 0u32
+    let mark: u64 = 0u64
+    if cnt > 3u64 {
+        t0 = sess.l_toks.len().to_u32()
+        mark = MANY_TOKS
+        for i in 0u64..cnt { sess.l_toks.push(out[before + i]) }
+    } else {
+        if cnt > 1u64 { t1 = out[before + 1u64] }
+        if cnt > 2u64 { t2 = out[before + 2u64] }
+    }
+    sess.pcache[slot] = Slot { lo, hi: hi ^ mark, toks: std.simd.u32x4.from_array([t0, t1, t2, cnt.to_u32()]) }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn pcache_emit(pc: [Slot], slot: u64, lt: [u32], mut out: Vec<u32>) {
+    let t = pc[slot].toks
+    let n = std.simd.u32x4.lane(t, 3u64)
+    if n > 3u32 {
+        let off = std.simd.u32x4.lane(t, 0u64).to_u64()
+        for i in 0u64..n.to_u64() { out.push(lt[off + i]) }
+        return
+    }
+    out.push(std.simd.u32x4.lane(t, 0u64))
+    if n > 1u32 { out.push(std.simd.u32x4.lane(t, 1u64)) }
+    if n > 2u32 { out.push(std.simd.u32x4.lane(t, 2u64)) }
+}
+
+/// A piece that ends in 0xFF would have the key of a shorter one.
+@inline(always)
+@overflow(wrap)
+pub fn has_key(seg: [u8], start: u64, len: u64) -> bool { seg[start + len - 1u64] != 255u8 }
+
+@inline(always)
+@overflow(wrap)
+pub fn piece_key(seg: [u8], start: u64, len: u64) -> (u64, u64) {
+    if start + 16u64 <= seg.len() {
+        return (std.bytes.load_u64_le(seg, start) | KEY_PAD[len + 8u64], std.bytes.load_u64_le(seg, start + 8u64) | KEY_PAD[len])
+    }
+    if len < 8u64 { return (pack_le_small(seg, start, len) | KEY_PAD[len + 8u64], KEY_PAD[len]) }
+    let hi = if len == 8u64 { 0u64 } else { pack_le_small(seg, start + 8u64, len - 8u64) }
+    (std.bytes.load_u64_le(seg, start), hi | KEY_PAD[len])
 }
 
 /// Rehashes `lcache` into a table twice as large, keeping all entries.
@@ -203,10 +265,8 @@ fn Session.recycle(mut sess: Session) {
     sess.l_bytes.clear()
     if sess.l_toks.len() + 256u64 >= LTOKS_MAX {
         sess.l_toks.clear()
-        sess.scache = Vec.filled(scache_alloc(sess.c_mask) + 64u64, 0u64)
-        sess.scache_len = 0u64
-        sess.mcache = Vec.filled(mcache_alloc(sess.m_mask), 0u64)
-        sess.mcache_len = 0u64
+        sess.pcache = empty_pcache(sess.p_shift)
+        sess.pcache_len = 0u64
     }
 }
 
@@ -251,420 +311,99 @@ pub fn drop_chunk_msg(move m: ChunkMsg) {
 
 @inline(never)
 @overflow(wrap)
-pub fn emit_multi3(v: u64, lt: [u32], mut out: Vec<u32>) {
-    let cnt = v >> 54u64
-    if cnt == 7u64 {
-        let scnt = (v >> 32u64) & 63u64
-        let soff = v & 4294967295u64
-        for i in 0u64..scnt {
-            out.push(lt[soff + i])
-        }
-        return
-    }
-    out.push((v & 262143u64).to_u32())
-    out.push(((v >> 18u64) & 262143u64).to_u32())
-    if cnt >= 3u64 {
-        out.push(((v >> 36u64) & 262143u64).to_u32())
-    }
-}
-
-@inline(always)
-@overflow(wrap)
-pub fn emit_sval(v: u64, lt: [u32], mut out: Vec<u32>) {
-    if v < 262144u64 {
-        out.push(v.to_u32())
-    } else {
-        emit_multi3(v, lt, mut out)
-    }
-}
-
-@inline(always)
-@overflow(wrap)
-pub fn emit_packed6(v0: u64, v1: u64, lt: [u32], mut out: Vec<u32>) {
-    if v0 < 262144u64 {
-        out.push(v0.to_u32())
-        return
-    }
-    emit_multi6(v0, v1, lt, mut out)
-}
-
-@inline(never)
-@overflow(wrap)
-fn emit_multi6(v0: u64, v1: u64, lt: [u32], mut out: Vec<u32>) {
-    let cnt = v0 >> 54u64
-    if cnt == 7u64 {
-        let scnt = (v0 >> 32u64) & 63u64
-        let soff = v0 & 4294967295u64
-        for i in 0u64..scnt {
-            out.push(lt[soff + i])
-        }
-        return
-    }
-    out.push((v0 & 262143u64).to_u32())
-    if cnt >= 2u64 {
-        out.push(((v0 >> 18u64) & 262143u64).to_u32())
-        if cnt >= 3u64 {
-            out.push(((v0 >> 36u64) & 262143u64).to_u32())
-            if cnt >= 4u64 {
-                out.push((v1 & 262143u64).to_u32())
-                if cnt >= 5u64 {
-                    out.push(((v1 >> 18u64) & 262143u64).to_u32())
-                    if cnt >= 6u64 {
-                        out.push(((v1 >> 36u64) & 262143u64).to_u32())
-                    }
-                }
-            }
-        }
-    }
-}
-
-@inline(always)
-@overflow(wrap)
-pub fn spill_pack_val(mut sess: Session, out: [u32], before: u64, cnt: u64) -> u64 {
-    if cnt >= 4u64 && cnt <= 63u64 && sess.l_toks.len() + cnt < LTOKS_MAX {
-        let soff = sess.l_toks.len()
-        for i in 0u64..cnt {
-            sess.l_toks.push(out[before + i])
-        }
-        return (7u64 << 54u64) | (cnt << 32u64) | soff
-    }
-    0u64
-}
-
-@inline(always)
-@overflow(wrap)
-fn scache_insert(mut sess: Session, empty_idx: u64, ckey: u64, v: u64) {
-    let idx = empty_idx
-    if sess.scache_len >= sess.c_max_fill {
-        idx = (ckey.wrapping_mul(5871781006564002453u64) >> sess.c_shift) & sess.c_mask
-        let slot = idx << 1u64
-        sess.scache.items.set(slot, ckey)
-        sess.scache.items.set(slot + 1u64, v)
-        return
-    }
-    let slot = idx << 1u64
-    sess.scache.items.set(slot, ckey)
-    sess.scache.items.set(slot + 1u64, v)
-    sess.scache_len += 1u64
-}
-
-@inline(always)
-@overflow(wrap)
-fn mcache_insert(mut sess: Session, empty_idx: u64, lo: u64, hi: u64, v0: u64, v1: u64) {
-    let idx = empty_idx
-    if sess.mcache_len >= sess.m_max_fill {
-        // Direct home-slot overwrite instead of wiping the whole cache (zero thrashing on Gemma 2 / Mistral!)
-        idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.m_shift) & sess.m_mask
-        let slot = idx << 2u64
-        sess.mcache.items.set(slot, lo)
-        sess.mcache.items.set(slot + 1u64, hi)
-        sess.mcache.items.set(slot + 2u64, v0)
-        sess.mcache.items.set(slot + 3u64, v1)
-        return
-    }
-    let slot = idx << 2u64
-    sess.mcache.items.set(slot, lo)
-    sess.mcache.items.set(slot + 1u64, hi)
-    sess.mcache.items.set(slot + 2u64, v0)
-    sess.mcache.items.set(slot + 3u64, v1)
-    sess.mcache_len += 1u64
-}
-
-/// Zero-alloc lookup/insert in `lcache` for overflow pieces (`len <= 15` with `cnt > 3`/`cnt > 6`, or `len 16..=128`).
-@inline(never)
-@overflow(wrap)
-pub fn lcache_try_emit_small(
-    seg: [u8],
-    start: u64,
-    len: u64,
-    h64: u64,
-    sess: Session,
-    mut out: Vec<u32>,
-) -> (bool, u64) {
-    let tag = if h64 == 0u64 { 1u64 } else { h64 }
-    let idx = (tag >> sess.l_shift) & sess.l_mask
-    let lc = sess.lcache.view_of()
-    let lb = sess.l_bytes.view_of()
-    let lt = sess.l_toks.view_of()
-    if lc.len() > sess.l_mask {
-        loop {
-            let slot = idx << 1u64
-            let cur_tag = lc[slot]
-            if cur_tag == 0u64 { break }
-            if cur_tag == tag {
-                let meta = lc[slot + 1u64]
-                let b_off = meta & 16777215u64
-                let b_len = (meta >> 24u64) & 255u64
-                if b_len == len && eq_bytes_at(lb, b_off, seg, start, len) {
-                    let t_off = (meta >> 32u64) & 16777215u64
-                    let t_len = (meta >> 56u64) & 255u64
-                    for i in 0u64..t_len {
-                        out.push(lt[t_off + i])
-                    }
-                    return (true, idx)
-                }
-            }
-            idx = (idx + 1u64) & sess.l_mask
-        }
-    }
-    (false, idx)
-}
-
-@inline(never)
-@overflow(wrap)
-pub fn lcache_store(
-    mut sess: Session,
-    idx: u64,
-    tag_in: u64,
-    seg: [u8],
-    start: u64,
-    len: u64,
-    out: [u32],
-    before: u64,
-    t_len: u64,
-) {
-    let tag = if tag_in == 0u64 { 1u64 } else { tag_in }
-    if t_len <= 128u64 && sess.lcache_len < sess.l_max_fill && sess.l_bytes.len() + len < LBYTES_MAX && sess.l_toks.len() + t_len < LTOKS_MAX {
-        let b_off = sess.l_bytes.len()
-        let t_off = sess.l_toks.len()
-        sess.l_bytes.push_bytes(seg[start..start + len])
-        for i in 0u64..t_len {
-            sess.l_toks.push(out[before + i])
-        }
-        let meta = b_off | (len << 24u64) | (t_off << 32u64) | (t_len << 56u64)
-        let slot = idx << 1u64
-        sess.lcache.items.set(slot, tag)
-        sess.lcache.items.set(slot + 1u64, meta)
-        sess.lcache_len += 1u64
-    }
-}
-
-/// Out-of-line slow path for ALL len 1..=7 (called ONLY when inline probe 0 & probe 1 miss!).
-@inline(never)
-@overflow(wrap)
-pub fn encode_short_slow(
-    tok: Tokenizer,
-    seg: [u8],
-    start: u64,
-    len: u64,
-    packed: u64,
-    ckey: u64,
-    idx0: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    let can_cache = tok.vocab_size <= 262144u64
-    let idx = idx0
-    if can_cache {
-        let sc = sess.scache.view_of()
-        if sc.len() >= SCACHE_ALLOC {
-            loop {
-                let slot = idx << 1u64
-                let k = sc[slot]
-                if k == ckey {
-                    emit_sval(sc[slot + 1u64], sess.l_toks, mut out)
-                    return
-                }
-                if k == 0u64 { break }
-                idx = (idx + 1u64) & sess.c_mask
-            }
-        }
-    }
-
-    if tok.is_byte_level && tok.rank_is_id {
-        if len == 1u64 {
-            let id = tok.single_byte[packed & 255u64]
-            if can_cache { scache_insert(mut sess, idx, ckey, id.to_u64()) }
-            out.push(id)
-            return
-        }
-        if len == 2u64 {
-            let b0 = packed & 255u64
-            let b1 = (packed >> 8u64) & 255u64
-            let id2 = tok.two_byte[(b0 << 8u64) | b1]
-            if id2 != NO_TOKEN && (tok.ignore_merges || id2.to_u64() < 256u64 + tok.merge_count) {
-                if can_cache { scache_insert(mut sess, idx, ckey, id2.to_u64()) }
-                out.push(id2)
-            } else {
-                let t0 = tok.single_byte[b0]
-                let t1 = tok.single_byte[b1]
-                if can_cache {
-                    let v = (2u64 << 54u64) | t0.to_u64() | (t1.to_u64() << 18u64)
-                    scache_insert(mut sess, idx, ckey, v)
-                }
-                out.push(t0)
-                out.push(t1)
-            }
-            return
-        }
-        let whole = word_lookup_small_dyn(tok.word_slots, tok.word_mask, tok.word_shift, packed, len)
-        if whole != NO_TOKEN && (tok.ignore_merges || whole.to_u64() < 256u64 + tok.merge_count) {
-            if can_cache { scache_insert(mut sess, idx, ckey, whole.to_u64()) }
-            out.push(whole)
-            return
-        }
-        if len == 3u64 {
-            let b0 = packed & 255u64
-            let b1 = (packed >> 8u64) & 255u64
-            let b2 = (packed >> 16u64) & 255u64
-            let r0 = tok.two_byte[(b0 << 8u64) | b1]
-            let r1 = tok.two_byte[(b1 << 8u64) | b2]
-            if r0 == NO_TOKEN && r1 == NO_TOKEN {
-                let t0 = tok.single_byte[b0]
-                let t1 = tok.single_byte[b1]
-                let t2 = tok.single_byte[b2]
-                if can_cache {
-                    let v = (3u64 << 54u64) | t0.to_u64() | (t1.to_u64() << 18u64) | (t2.to_u64() << 36u64)
-                    scache_insert(mut sess, idx, ckey, v)
-                }
-                out.push(t0)
-                out.push(t1)
-                out.push(t2)
-            } else if r0 <= r1 {
-                let t1 = tok.single_byte[b2]
-                if can_cache {
-                    let v = (2u64 << 54u64) | r0.to_u64() | (t1.to_u64() << 18u64)
-                    scache_insert(mut sess, idx, ckey, v)
-                }
-                out.push(r0)
-                out.push(t1)
-            } else {
-                let t0 = tok.single_byte[b0]
-                if can_cache {
-                    let v = (2u64 << 54u64) | t0.to_u64() | (r1.to_u64() << 18u64)
-                    scache_insert(mut sess, idx, ckey, v)
-                }
-                out.push(t0)
-                out.push(r1)
-            }
-            return
-        }
-        let lh = ckey.wrapping_mul(11400714819323198485u64)
-        let (lhit, lidx) = lcache_try_emit_small(seg, start, len, lh, sess, mut out)
-        if lhit { return }
-        let before = out.len()
-        let ids = sess.s_ids.view_of_mut()
-        let ranks = sess.s_ranks.view_of_mut()
-        bpe_merge_short(tok, seg, start, len, mut ids, mut ranks, mut out)
-        let cnt = out.len() - before
-        if can_cache {
-            if cnt == 1u64 {
-                scache_insert(mut sess, idx, ckey, out[before].to_u64())
-            } else if cnt >= 2u64 && cnt <= 3u64 {
-                let v = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
-                if cnt == 3u64 { v |= out[before + 2u64].to_u64() << 36u64 }
-                scache_insert(mut sess, idx, ckey, v)
-            } else if cnt > 3u64 {
-                let sv = spill_pack_val(mut sess, out, before, cnt)
-                if sv != 0u64 {
-                    scache_insert(mut sess, idx, ckey, sv)
-                } else {
-                    lcache_store(mut sess, lidx, lh, seg, start, len, out, before, cnt)
-                }
-            }
-        }
-        return
-    }
-
-    // General path (Llama3, DeepSeek-V3, Mistral, Gemma2, or any non-rank==id model!)
-    let lh = ckey.wrapping_mul(11400714819323198485u64)
-    let (lhit, lidx) = lcache_try_emit_small(seg, start, len, lh, sess, mut out)
-    if lhit { return }
-    let before = out.len()
-    let ids = sess.s_ids.view_of_mut()
-    let pairs = sess.s_pairs.view_of_mut()
-    encode_piece_general(tok, seg, start, start + len, mut ids, mut pairs, mut out)
-    let cnt = out.len() - before
-    if can_cache {
-        if cnt == 1u64 {
-            scache_insert(mut sess, idx, ckey, out[before].to_u64())
-        } else if cnt >= 2u64 && cnt <= 3u64 {
-            let v = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
-            if cnt == 3u64 { v |= out[before + 2u64].to_u64() << 36u64 }
-            scache_insert(mut sess, idx, ckey, v)
-        } else if cnt > 3u64 {
-            lcache_store(mut sess, lidx, lh, seg, start, len, out, before, cnt)
-        }
-    }
-}
-
-/// Out-of-line slow path for len 8..=15.
-@inline(never)
-@overflow(wrap)
-pub fn encode_med_slow(
-    tok: Tokenizer,
-    seg: [u8],
-    start: u64,
-    len: u64,
-    lo: u64,
-    hi: u64,
-    idx0: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    let can_cache = tok.vocab_size <= 262144u64
-    let idx = idx0
-    if can_cache {
-        let mc = sess.mcache.view_of()
-        if mc.len() >= MCACHE_ALLOC {
-            loop {
-                let slot = idx << 2u64
-                let slot_hi = mc[slot + 1u64]
-                if slot_hi == hi && mc[slot] == lo {
-                    emit_packed6(mc[slot + 2u64], mc[slot + 3u64], sess.l_toks, mut out)
-                    return
-                }
-                if slot_hi == 0u64 { break }
-                idx = (idx + 1u64) & sess.m_mask
-            }
-        }
-    }
-    if tok.can_whole_word {
-        let whole = if len == 8u64 {
-            word_lookup_small_dyn(tok.word_slots, tok.word_mask, tok.word_shift, lo, 8u64)
-        } else {
-            let last8 = std.bytes.load_u64_le(seg, start + len - 8u64)
-            word_lookup_long_dyn(tok.word_slots, tok.word_mask, tok.word_shift, tok.vocab_bytes, seg, start, len, lo, last8)
-        }
-        if whole != NO_TOKEN && (tok.ignore_merges || whole.to_u64() < 256u64 + tok.merge_count) {
-            if can_cache { mcache_insert(mut sess, idx, lo, hi, whole.to_u64(), 0u64) }
-            out.push(whole)
-            return
-        }
-    }
-    let lh = (lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64)
-    let (lhit, lidx) = lcache_try_emit_small(seg, start, len, lh, sess, mut out)
-    if lhit { return }
-    let before = out.len()
-    if tok.is_byte_level && tok.rank_is_id {
-        let ids = sess.s_ids.view_of_mut()
-        let ranks = sess.s_ranks.view_of_mut()
-        bpe_merge_short(tok, seg, start, len, mut ids, mut ranks, mut out)
-    } else {
+fn encode_piece_miss(tok: Tokenizer, seg: [u8], start: u64, len: u64, lo: u64, mut sess: Session, mut out: Vec<u32>) {
+    if !(tok.is_byte_level && tok.rank_is_id) {
         let ids = sess.s_ids.view_of_mut()
         let pairs = sess.s_pairs.view_of_mut()
-        encode_piece_general_nomerge_check(tok, seg, start, start + len, mut ids, mut pairs, mut out)
-    }
-    let cnt = out.len() - before
-    if can_cache {
-        if cnt == 1u64 {
-            mcache_insert(mut sess, idx, lo, hi, out[before].to_u64(), 0u64)
-        } else if cnt >= 2u64 && cnt <= 6u64 {
-            let v0 = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
-            let v1: u64 = 0u64
-            if cnt >= 3u64 { v0 |= out[before + 2u64].to_u64() << 36u64 }
-            if cnt >= 4u64 { v1 |= out[before + 3u64].to_u64() }
-            if cnt >= 5u64 { v1 |= out[before + 4u64].to_u64() << 18u64 }
-            if cnt == 6u64 { v1 |= out[before + 5u64].to_u64() << 36u64 }
-            mcache_insert(mut sess, idx, lo, hi, v0, v1)
-        } else if cnt > 6u64 {
-            let sv = spill_pack_val(mut sess, out, before, cnt)
-            if sv != 0u64 {
-                mcache_insert(mut sess, idx, lo, hi, sv, 0u64)
-            } else {
-                lcache_store(mut sess, lidx, lh, seg, start, len, out, before, cnt)
+        if len <= 7u64 {
+            encode_piece_general(tok, seg, start, start + len, mut ids, mut pairs, mut out)
+            return
+        }
+        if tok.can_whole_word {
+            let whole = lookup_whole(tok, seg, start, len, lo)
+            if whole != NO_TOKEN && (tok.ignore_merges || whole.to_u64() < 256u64 + tok.merge_count) {
+                out.push(whole)
+                return
             }
         }
+        encode_piece_general_nomerge_check(tok, seg, start, start + len, mut ids, mut pairs, mut out)
+        return
+    }
+    let b0 = lo & 255u64
+    if len == 1u64 {
+        out.push(tok.single_byte[b0])
+        return
+    }
+    let b1 = (lo >> 8u64) & 255u64
+    if len == 2u64 {
+        let id2 = tok.two_byte[(b0 << 8u64) | b1]
+        if id2 != NO_TOKEN && (tok.ignore_merges || id2.to_u64() < 256u64 + tok.merge_count) {
+            out.push(id2)
+        } else {
+            out.push(tok.single_byte[b0])
+            out.push(tok.single_byte[b1])
+        }
+        return
+    }
+    if len <= 7u64 || tok.can_whole_word {
+        let whole = lookup_whole(tok, seg, start, len, lo)
+        if whole != NO_TOKEN && (tok.ignore_merges || whole.to_u64() < 256u64 + tok.merge_count) {
+            out.push(whole)
+            return
+        }
+    }
+    if len == 3u64 {
+        let b2 = (lo >> 16u64) & 255u64
+        let r0 = tok.two_byte[(b0 << 8u64) | b1]
+        let r1 = tok.two_byte[(b1 << 8u64) | b2]
+        if r0 == NO_TOKEN && r1 == NO_TOKEN {
+            out.push(tok.single_byte[b0])
+            out.push(tok.single_byte[b1])
+            out.push(tok.single_byte[b2])
+        } else if r0 <= r1 {
+            out.push(r0)
+            out.push(tok.single_byte[b2])
+        } else {
+            out.push(tok.single_byte[b0])
+            out.push(r1)
+        }
+        return
+    }
+    let ids = sess.s_ids.view_of_mut()
+    let ranks = sess.s_ranks.view_of_mut()
+    bpe_merge_short(tok, seg, start, len, mut ids, mut ranks, mut out)
+}
+
+/// The token for a whole piece of 3..=15 bytes, or `NO_TOKEN`.
+@inline(always)
+@overflow(wrap)
+fn lookup_whole(tok: Tokenizer, seg: [u8], start: u64, len: u64, lo: u64) -> u32 {
+    if len <= 8u64 { return word_lookup_small_dyn(tok.word_slots, tok.word_mask, tok.word_shift, lo, len) }
+    let last8 = std.bytes.load_u64_le(seg, start + len - 8u64)
+    word_lookup_long_dyn(tok.word_slots, tok.word_mask, tok.word_shift, tok.vocab_bytes, seg, start, len, lo, last8)
+}
+
+/// Returns the offset and count in `l_toks` (count 0 on a miss), the hash tag, and the slot.
+@inline(always)
+@overflow(wrap)
+pub fn lcache_find(seg: [u8], start: u64, len: u64, lc: [u64], lb: [u8], shift: u64, mask: u64) -> (u64, u64, u64, u64) {
+    let first8 = std.bytes.load_u64_le(seg, start)
+    let mid8 = std.bytes.load_u64_le(seg, start + (len >> 1u64) - 4u64)
+    let last8 = std.bytes.load_u64_le(seg, start + len - 8u64)
+    let h64 = (first8.wrapping_mul(5871781006564002453u64) ^ mid8.wrapping_mul(11400714819323198485u64) ^ last8 ^ (len << 48u64)).wrapping_mul(5871781006564002453u64)
+    let tag = if h64 == 0u64 { 1u64 } else { h64 }
+    let idx = (tag >> shift) & mask
+    loop {
+        let slot = idx << 1u64
+        let cur_tag = lc[slot]
+        if cur_tag == 0u64 { return (0u64, 0u64, tag, slot) }
+        if cur_tag == tag {
+            let meta = lc[slot + 1u64]
+            if ((meta >> 24u64) & 255u64) == len && eq_bytes_at(lb, meta & 16777215u64, seg, start, len) {
+                return ((meta >> 32u64) & 16777215u64, meta >> 56u64, tag, slot)
+            }
+        }
+        idx = (idx + 1u64) & mask
     }
 }
 
@@ -684,33 +423,11 @@ pub fn encode_long_piece(
     let last8 = std.bytes.load_u64_le(seg, end - 8u64)
 
     if len <= 128u64 {
-        let mid8 = std.bytes.load_u64_le(seg, start + (len >> 1u64) - 4u64)
-        let h64 = (first8.wrapping_mul(5871781006564002453u64) ^ mid8.wrapping_mul(11400714819323198485u64) ^ last8 ^ (len << 48u64)).wrapping_mul(5871781006564002453u64)
-        let tag = if h64 == 0u64 { 1u64 } else { h64 }
-        let idx = (tag >> sess.l_shift) & sess.l_mask
-        let lc = sess.lcache.view_of()
-        let lb = sess.l_bytes.view_of()
-        let lt = sess.l_toks.view_of()
-        if lc.len() > sess.l_mask {
-            loop {
-                let slot = idx << 1u64
-                let cur_tag = lc[slot]
-                if cur_tag == 0u64 { break }
-                if cur_tag == tag {
-                    let meta = lc[slot + 1u64]
-                    let b_off = meta & 16777215u64
-                    let b_len = (meta >> 24u64) & 255u64
-                    if b_len == len && eq_bytes_at(lb, b_off, seg, start, len) {
-                        let t_off = (meta >> 32u64) & 16777215u64
-                        let t_len = (meta >> 56u64) & 255u64
-                        for i in 0u64..t_len {
-                            out.push(lt[t_off + i])
-                        }
-                        return
-                    }
-                }
-                idx = (idx + 1u64) & sess.l_mask
-            }
+        let (hit_off, hit_len, tag, slot) = lcache_find(seg, start, len, sess.lcache, sess.l_bytes, sess.l_shift, sess.l_mask)
+        if hit_len != 0u64 {
+            let lt = sess.l_toks.view_of()
+            for i in 0u64..hit_len { out.push(lt[hit_off + i]) }
+            return
         }
         let before = out.len()
         let did_whole = false
@@ -737,26 +454,7 @@ pub fn encode_long_piece(
             }
         }
         let t_len = out.len() - before
-        if tok.vocab_size <= 262144u64 && len < 64u64 && t_len >= 1u64 && t_len <= 3u64 && seg[start] == 32u8 && seg[start + 1u64] == 32u8 {
-            let all_sp = for si in 2u64..len {
-                if seg[start + si] != 32u8 { break false }
-            } else {
-                true
-            }
-            if all_sp {
-                let sv = if t_len == 1u64 {
-                    out[before].to_u64()
-                } else {
-                    let v = (t_len << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
-                    if t_len == 3u64 { v |= out[before + 2u64].to_u64() << 36u64 }
-                    v
-                }
-                if sv != 0u64 {
-                    sess.scache.items.set(scache_alloc(sess.c_mask) + len, sv)
-                }
-            }
-        }
-        if t_len <= 128u64 && sess.lcache_len < sess.l_max_fill && sess.l_bytes.len() + len < LBYTES_MAX && sess.l_toks.len() + t_len < LTOKS_MAX {
+        if t_len >= 1u64 && t_len <= 128u64 && sess.lcache_len < sess.l_max_fill && sess.l_bytes.len() + len < LBYTES_MAX && sess.l_toks.len() + t_len < LTOKS_MAX {
             let b_off = sess.l_bytes.len()
             let t_off = sess.l_toks.len()
             sess.l_bytes.push_bytes(seg[start..end])
@@ -764,7 +462,6 @@ pub fn encode_long_piece(
                 sess.l_toks.push(out[before + i])
             }
             let meta = b_off | (len << 24u64) | (t_off << 32u64) | (t_len << 56u64)
-            let slot = idx << 1u64
             sess.lcache.items.set(slot, tag)
             sess.lcache.items.set(slot + 1u64, meta)
             sess.lcache_len += 1u64
@@ -788,7 +485,6 @@ pub fn encode_long_piece(
     }
 }
 
-/// Out-of-line general piece encoder for scalar fallback & tail paths.
 @inline(never)
 @overflow(wrap)
 pub fn encode_piece_sess_ool(
@@ -799,48 +495,106 @@ pub fn encode_piece_sess_ool(
     mut sess: Session,
     mut out: Vec<u32>,
 ) {
-    sess.recycle_if_full()
     let len = end - start
     if len == 0u64 { return }
-    if len <= 7u64 {
-        let packed = pack_le_small(seg, start, len)
-        let ckey = (len << 56u64) | packed
-        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> sess.c_shift) & sess.c_mask
-        if tok.vocab_size <= 262144u64 {
-            let slot = idx << 1u64
-            if sess.scache[slot] == ckey {
-                emit_sval(sess.scache[slot + 1u64], sess.l_toks, mut out)
-                return
-            }
-            if sess.scache[slot + 2u64] == ckey {
-                emit_sval(sess.scache[slot + 3u64], sess.l_toks, mut out)
-                return
-            }
-        }
-        encode_short_slow(tok, seg, start, len, packed, ckey, idx, mut sess, mut out)
+    if len > 15u64 {
+        encode_long_piece(tok, seg, start, end, mut sess, mut out)
         return
     }
-    if len <= 15u64 {
-        let lo = std.bytes.load_u64_le(seg, start)
-        let tail_len = len - 8u64
-        let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(seg, start + 8u64, tail_len) }
-        let hi = (len << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.m_shift) & sess.m_mask
-        if tok.vocab_size <= 262144u64 {
-            let slot = idx << 2u64
-            if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
-                emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], sess.l_toks, mut out)
-                return
-            }
-            if sess.mcache[slot + 5u64] == hi && sess.mcache[slot + 4u64] == lo {
-                emit_packed6(sess.mcache[slot + 6u64], sess.mcache[slot + 7u64], sess.l_toks, mut out)
-                return
-            }
-        }
-        encode_med_slow(tok, seg, start, len, lo, hi, idx, mut sess, mut out)
+    sess.recycle_if_full()
+    let (lo, hi) = piece_key(seg, start, len)
+    let text = lo & ~KEY_PAD[len + 8u64]
+    if !has_key(seg, start, len) {
+        encode_piece_miss(tok, seg, start, len, text, mut sess, mut out)
         return
     }
-    encode_long_piece(tok, seg, start, end, mut sess, mut out)
+    let (found, slot) = pcache_find(sess.pcache, lo, hi, sess.p_shift)
+    if found {
+        pcache_emit(sess.pcache, slot, sess.l_toks, mut out)
+        return
+    }
+    let before = out.len()
+    encode_piece_miss(tok, seg, start, len, text, mut sess, mut out)
+    sess.pcache_store(slot, lo, hi, out, before)
+}
+
+/// The common case of `lookup_pieces`: up to 15 bytes, found in the first slot, at most 3 tokens.
+@inline(never)
+@overflow(wrap)
+fn lookup_common(data: [u8], ends: [u32], first: u64, count: u64, pc: [Slot], p_shift: u64, mut dst: [u32], from: u64) -> (u64, u64) {
+    let n = from
+    if count >= ends.len() || dst.len() < CHUNK_TOKS || data.len() < 16u64 || first >= count { return (first, n) }
+    let last = data.len() - 16u64
+    let p = ends[first].to_u64()
+    let rest = ends[first + 1u64..count + 1u64]
+    for i in 0u64..rest.len() {
+        let end = rest[i].to_u64()
+        let len = end - p
+        if len > 15u64 || p > last || n > CHUNK_FULL { return (first + i, n) }
+        let lo = std.bytes.load_u64_le(data, p) | KEY_PAD[len + 8u64]
+        let hi = std.bytes.load_u64_le(data, p + 8u64) | KEY_PAD[len]
+        let e = pc[pcache_home(lo, hi, p_shift)]
+        if e.lo != lo || e.hi != hi { return (first + i, n) }
+        std.simd.u32x4.store_slice(e.toks, mut dst, n)
+        n += std.simd.u32x4.lane(e.toks, 3u64).to_u64()
+        p = end
+    }
+    (count, n)
+}
+
+/// Writes the tokens of pieces `first..count` to `dst`, up to a piece that is not cached or until `dst`
+/// is full. Returns where it stopped and the number of tokens.
+@inline(always)
+@overflow(wrap)
+pub fn lookup_pieces(data: [u8], ends: [u32], first: u64, count: u64, sess: Session, mut dst: [u32]) -> (u64, u64) {
+    let i = first
+    let n: u64 = 0u64
+    loop {
+        let (stop, used) = lookup_common(data, ends, i, count, sess.pcache, sess.p_shift, mut dst, n)
+        i = stop
+        n = used
+        if i >= count || n > CHUNK_FULL { return (i, n) }
+        let p = ends[i].to_u64()
+        let len = ends[i + 1u64].to_u64() - p
+        if len <= 15u64 {
+            let (lo, hi) = piece_key(data, p, len)
+            let pc = sess.pcache.view_of()
+            let (found, slot) = pcache_find(pc, lo, hi, sess.p_shift)
+            if !found { return (i, n) }
+            let t = pc[slot].toks
+            let cnt = std.simd.u32x4.lane(t, 3u64).to_u64()
+            if cnt <= 3u64 {
+                std.simd.u32x4.store_slice(t, mut dst, n)
+                n += cnt
+            } else {
+                let off = std.simd.u32x4.lane(t, 0u64).to_u64()
+                n = copy_toks(sess.l_toks, off, cnt, mut dst, n)
+            }
+        } else {
+            if len > 128u64 { return (i, n) }
+            let (off, many, _, _) = lcache_find(data, p, len, sess.lcache, sess.l_bytes, sess.l_shift, sess.l_mask)
+            if many == 0u64 { return (i, n) }
+            n = copy_toks(sess.l_toks, off, many, mut dst, n)
+        }
+        i += 1u64
+        if i >= count { return (i, n) }
+    }
+}
+
+/// Copies `cnt` tokens to `dst[n..]`, 8 at a time when there is room to overrun.
+@inline(always)
+@overflow(wrap)
+fn copy_toks(lt: [u32], off: u64, cnt: u64, mut dst: [u32], n: u64) -> u64 {
+    if off + cnt + 8u64 <= lt.len() {
+        let i: u64 = 0u64
+        while i < cnt {
+            std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(lt, off + i), mut dst, n + i)
+            i += 8u64
+        }
+    } else {
+        for i in 0u64..cnt { dst[n + i] = lt[off + i] }
+    }
+    n + cnt
 }
 
 /// Stateless direct piece encoder (no persistent cache).

@@ -612,6 +612,116 @@ fn seg_needs_nfc_fast(data: [u8], seg_start: u64, seg_end: u64) -> bool {
     false
 }
 
+/// Like `std.simd.u8x32.in_range`, which compiles to a call that spills every SIMD register.
+@inline(always)
+@overflow(wrap)
+fn bytes_in(v: simd<u8, 32>, lo: u8, hi: u8) -> simd<bool, 32> {
+    (v >= std.simd.u8x32.splat(lo)) & (v <= std.simd.u8x32.splat(hi))
+}
+
+@inline(always)
+@overflow(wrap)
+fn mask_64(m0: simd<bool, 32>, m1: simd<bool, 32>) -> u64 {
+    std.simd.boolx32.bitmask(m0).to_u64() | (std.simd.boolx32.bitmask(m1).to_u64() << 32u64)
+}
+
+/// Lead bytes of 2-byte letters: U+00C0..=U+027F but `×` and `÷`, U+03A3..=U+03F5, U+0400..=U+047F,
+/// U+05D0..=U+05EA, U+0620..=U+064A. `n1` holds the byte after each one.
+@inline(always)
+@overflow(wrap)
+fn letter_leads_2(v: simd<u8, 32>, n1: simd<u8, 32>) -> simd<bool, 32> {
+    let not_sign = (n1 != std.simd.u8x32.splat(151u8)) & (n1 != std.simd.u8x32.splat(183u8))
+    let any = bytes_in(v, 196u8, 201u8) | bytes_in(v, 208u8, 209u8)
+        | ((v == std.simd.u8x32.splat(195u8)) & not_sign)
+        | ((v == std.simd.u8x32.splat(206u8)) & (n1 >= std.simd.u8x32.splat(163u8)))
+        | ((v == std.simd.u8x32.splat(207u8)) & (n1 <= std.simd.u8x32.splat(181u8)))
+        | ((v == std.simd.u8x32.splat(215u8)) & bytes_in(n1, 144u8, 170u8))
+        | ((v == std.simd.u8x32.splat(216u8)) & (n1 >= std.simd.u8x32.splat(160u8)))
+        | ((v == std.simd.u8x32.splat(217u8)) & (n1 <= std.simd.u8x32.splat(138u8)))
+    any & bytes_in(n1, 128u8, 191u8)
+}
+
+/// Lead bytes of 3-byte letters: hiragana, katakana, U+4000..=U+4DBF, U+4E00..=U+9FBF and
+/// U+AC00..=U+D77F.
+@inline(always)
+@overflow(wrap)
+fn letter_leads_3(v: simd<u8, 32>, n1: simd<u8, 32>, n2: simd<u8, 32>) -> simd<bool, 32> {
+    let han = bytes_in(v, 228u8, 237u8)
+        & ((v != std.simd.u8x32.splat(228u8)) | (n1 != std.simd.u8x32.splat(183u8)))
+        & ((v != std.simd.u8x32.splat(233u8)) | (n1 != std.simd.u8x32.splat(191u8)))
+        & ((v != std.simd.u8x32.splat(234u8)) | (n1 >= std.simd.u8x32.splat(176u8)))
+        & ((v != std.simd.u8x32.splat(237u8)) | (n1 <= std.simd.u8x32.splat(157u8)))
+    let kana = ((n1 == std.simd.u8x32.splat(129u8)) & (n2 != std.simd.u8x32.splat(128u8)))
+        | ((n1 == std.simd.u8x32.splat(130u8)) & ((n2 < std.simd.u8x32.splat(151u8)) | (n2 > std.simd.u8x32.splat(160u8))))
+        | ((n1 == std.simd.u8x32.splat(131u8)) & (n2 != std.simd.u8x32.splat(187u8)))
+    (han | ((v == std.simd.u8x32.splat(227u8)) & kana))
+        & bytes_in(n1, 128u8, 191u8) & bytes_in(n2, 128u8, 191u8)
+}
+
+/// Lead bytes of 2-byte symbols: those in U+00A1..=U+00BF, `×` and `÷`.
+@inline(always)
+@overflow(wrap)
+fn punct_leads_2(v: simd<u8, 32>, n1: simd<u8, 32>) -> simd<bool, 32> {
+    let sign = bytes_in(n1, 161u8, 169u8) | bytes_in(n1, 171u8, 177u8) | (n1 == std.simd.u8x32.splat(180u8))
+        | bytes_in(n1, 182u8, 184u8) | (n1 == std.simd.u8x32.splat(187u8)) | (n1 == std.simd.u8x32.splat(191u8))
+    ((v == std.simd.u8x32.splat(194u8)) & sign)
+        | ((v == std.simd.u8x32.splat(195u8)) & ((n1 == std.simd.u8x32.splat(151u8)) | (n1 == std.simd.u8x32.splat(183u8))))
+}
+
+/// Lead bytes of 3-byte symbols: U+2010..=U+2027, U+2190..=U+22FF, U+2500..=U+25FF, U+3001..=U+3004,
+/// U+3008..=U+3011, U+FF01..=U+FF0F and U+FF1A..=U+FF20.
+@inline(always)
+@overflow(wrap)
+fn punct_leads_3(v: simd<u8, 32>, n1: simd<u8, 32>, n2: simd<u8, 32>) -> simd<bool, 32> {
+    let v_80 = std.simd.u8x32.splat(128u8)
+    let math = bytes_in(n1, 134u8, 139u8) & ((n1 != std.simd.u8x32.splat(134u8)) | (n2 >= std.simd.u8x32.splat(144u8)))
+    ((v == std.simd.u8x32.splat(226u8)) & (((n1 == v_80) & bytes_in(n2, 144u8, 167u8))
+        | ((math | bytes_in(n1, 148u8, 151u8)) & bytes_in(n2, 128u8, 191u8))))
+        | ((v == std.simd.u8x32.splat(227u8)) & (n1 == v_80) & (bytes_in(n2, 129u8, 132u8) | bytes_in(n2, 136u8, 145u8)))
+        | ((v == std.simd.u8x32.splat(239u8)) & (n1 == std.simd.u8x32.splat(188u8)) & (bytes_in(n2, 129u8, 143u8) | bytes_in(n2, 154u8, 160u8)))
+}
+
+/// Lead bytes in the first 64 bytes of `win` of 2-byte and 3-byte letters, then of 2-byte and 3-byte
+/// symbols. NFC leaves all of these characters unchanged.
+@inline(never)
+@overflow(wrap)
+fn common_leads(win: [u8]) -> (u64, u64, u64, u64) {
+    let v0 = std.simd.u8x32.load(win, 0u64)
+    let v1 = std.simd.u8x32.load(win, 32u64)
+    let a0 = std.simd.u8x32.load(win, 1u64)
+    let a1 = std.simd.u8x32.load(win, 33u64)
+    let l2: u64 = 0u64
+    let p2: u64 = 0u64
+    if mask_64(bytes_in(v0, 194u8, 223u8), bytes_in(v1, 194u8, 223u8)) != 0u64 {
+        l2 = mask_64(letter_leads_2(v0, a0), letter_leads_2(v1, a1))
+        p2 = mask_64(punct_leads_2(v0, a0), punct_leads_2(v1, a1))
+    }
+    let v_e0 = std.simd.u8x32.splat(224u8)
+    if mask_64(v0 >= v_e0, v1 >= v_e0) == 0u64 { return (l2, 0u64, p2, 0u64) }
+    let b0 = std.simd.u8x32.load(win, 2u64)
+    let b1 = std.simd.u8x32.load(win, 34u64)
+    let l3 = mask_64(letter_leads_3(v0, a0, b0), letter_leads_3(v1, a1, b1))
+    let p3 = mask_64(punct_leads_3(v0, a0, b0), punct_leads_3(v1, a1, b1))
+    (l2, l3, p2, p3)
+}
+
+/// Takes the letters and 3-byte symbols that `common_leads` finds out of `special`. Returns the bytes
+/// of the letters, the lead bytes of the symbols, and what is left with `outside` added. Characters
+/// that are cut off stay in.
+@inline(always)
+@overflow(wrap)
+fn common_non_ascii(win: [u8], special: u64, outside: u64) -> (u64, u64, u64) {
+    if (special & ~outside) == 0u64 { return (0u64, 0u64, special | outside) }
+    let (a2, a3, _, b3) = common_leads(win)
+    let fits3 = ~(outside >> 2u64) & 4611686018427387903u64
+    let l2 = a2 & ~(outside >> 1u64) & 9223372036854775807u64
+    let l3 = a3 & fits3
+    let p3 = b3 & fits3
+    let letters = l2 | (l2 << 1u64) | l3 | (l3 << 1u64) | (l3 << 2u64)
+    let symbols = p3 | (p3 << 1u64) | (p3 << 2u64)
+    (letters, p3, (special & ~(letters | symbols)) | outside)
+}
+
 @inline(always)
 @overflow(wrap)
 fn simd_start_bitmap_32(v: simd<u8, 32>) -> u32 {
@@ -658,17 +768,6 @@ fn simd_start_bitmap_32(v: simd<u8, 32>) -> u32 {
     starts
 }
 
-/// Whether window bytes `k..k + len` (`len < 64`) are all `' '`. The space-run table is keyed by
-/// length alone, so a run that also holds a tab or newline must not reach it.
-@inline(always)
-@overflow(wrap)
-fn all_spaces(v0: simd<u8, 32>, v1: simd<u8, 32>, k: u64, len: u64) -> bool {
-    let v_sp = std.simd.u8x32.splat(32u8)
-    let m_sp = std.simd.boolx32.bitmask(v0 == v_sp).to_u64()
-        | (std.simd.boolx32.bitmask(v1 == v_sp).to_u64() << 32u64)
-    (~(m_sp >> k) & ((1u64 << len) - 1u64)) == 0u64
-}
-
 /// Mask keeping start bits up to and including the start of the whitespace run that ends just
 /// below the lowest cleared position of `below` (`below` = non-whitespace positions under an edge).
 /// A token ending inside that run cannot be decided yet: `\s*[\r\n]+` may still absorb it.
@@ -676,9 +775,16 @@ fn all_spaces(v0: simd<u8, 32>, v1: simd<u8, 32>, k: u64, len: u64) -> bool {
 @overflow(wrap)
 fn ws_run_keep(below: u64) -> u64 {
     if below == 0u64 { return 1u64 }
-    let w = 64u64 - std.u64.leading_zeros(below)
-    if w >= 64u64 { return 18446744073709551615u64 }
-    (2u64 << w) - 1u64
+    ((1u64 << (63u64 - std.u64.leading_zeros(below))) << 2u64) - 1u64
+}
+
+/// The end of the segment as a start bit, unless whitespace before it or a contraction near the top of
+/// the window may still change the last pieces.
+@inline(always)
+@overflow(wrap)
+fn end_bit(m_ws: u64, outside: u64, b_idx: u64) -> u64 {
+    if b_idx > 60u64 { return 0u64 }
+    outside & (1u64 << b_idx) & ~(m_ws << 1u64)
 }
 
 /// Applies `'s|'t|'m|'d|'re|'ve|'ll` to a start bitmap. Only an apostrophe that itself starts a
@@ -686,7 +792,7 @@ fn ws_run_keep(below: u64) -> u64 {
 /// Apostrophes in the last 3 bytes lack lookahead, so starts after them are dropped.
 @inline(always)
 @overflow(wrap)
-fn apply_contractions(x0: simd<u8, 32>, x1: simd<u8, 32>, ap: u64, starts0: u64) -> u64 {
+fn apply_contractions(x0: simd<u8, 32>, x1: simd<u8, 32>, ap: u64, starts0: u64, inside: u64) -> u64 {
     let v_s = std.simd.u8x32.splat('s')
     let v_t = std.simd.u8x32.splat('t')
     let v_m = std.simd.u8x32.splat('m')
@@ -703,8 +809,8 @@ fn apply_contractions(x0: simd<u8, 32>, x1: simd<u8, 32>, ap: u64, starts0: u64)
         | (std.simd.boolx32.bitmask(x1 == v_e).to_u64() << 32u64)
     let ml = std.simd.boolx32.bitmask(x0 == v_l).to_u64()
         | (std.simd.boolx32.bitmask(x1 == v_l).to_u64() << 32u64)
-    let one = ap & (c1 >> 1u64)
-    let two = ap & (((rv >> 1u64) & (me >> 2u64)) | ((ml >> 1u64) & (ml >> 2u64)))
+    let one = ap & ((c1 & inside) >> 1u64)
+    let two = ap & (((rv >> 1u64) & ((me & inside) >> 2u64)) | ((ml >> 1u64) & ((ml & inside) >> 2u64)))
     let starts = (starts0 & ~((one << 1u64) | (two << 1u64) | (two << 2u64))) | (one << 2u64) | (two << 3u64)
     let edge = ap & 16140901064495857664u64
     if edge != 0u64 {
@@ -715,7 +821,7 @@ fn apply_contractions(x0: simd<u8, 32>, x1: simd<u8, 32>, ap: u64, starts0: u64)
 
 @inline(always)
 @overflow(wrap)
-fn simd_start_bitmap_64(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+fn simd_start_bitmap_64(win: [u8], v0: simd<u8, 32>, v1: simd<u8, 32>, outside: u64) -> u64 {
     let v_hi = std.simd.u8x32.splat(128u8)
     let v_zero = std.simd.u8x32.splat(0u8)
     let v_32 = std.simd.u8x32.splat(32u8)
@@ -728,14 +834,12 @@ fn simd_start_bitmap_64(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 
     let bad0 = ((v0 & v_hi) != v_zero) | (v0 == v_vt) | (v0 == v_ff)
     let bad1 = ((v1 & v_hi) != v_zero) | (v1 == v_vt) | (v1 == v_ff)
-    let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
-        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+    let m_special = mask_64(bad0, bad1)
+    let (na_let, na_lead, m_bad) = common_non_ascii(win, m_special, outside)
     if (m_bad & 1u64) != 0u64 { return 0u64 }
 
-    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0 | v_32, 'a', 'z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1 | v_32, 'a', 'z')).to_u64() << 32u64)
-    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_let = na_let | mask_64(bytes_in(v0 | v_32, 'a', 'z'), bytes_in(v1 | v_32, 'a', 'z'))
+    let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
     let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
     let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr)).to_u64()
@@ -746,7 +850,9 @@ fn simd_start_bitmap_64(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let m_ws = m_hs | m_nl
 
     let m_oth = ~(m_let | m_dig | m_ws)
-    let single_o = m_oth & ~((m_oth | m_sp) << 1u64)
+    // The last byte of a lone symbol, which joins a letter after it.
+    let first_o = m_oth & ~((m_oth | m_sp) << 1u64)
+    let single_o = (first_o & ~na_lead) | ((first_o & na_lead) << 2u64)
     let cont_l = m_let & ((m_let | m_hs | single_o) << 1u64)
     let cont_o = m_oth & ((m_oth | m_sp) << 1u64)
     let cont_nl = m_nl & ((m_oth | m_nl | m_sp) << 1u64)
@@ -757,7 +863,7 @@ fn simd_start_bitmap_64(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let m_ap = std.simd.boolx32.bitmask(v0 == v_apos).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_apos).to_u64() << 32u64)
     let ap = m_ap & (starts | 1u64)
-    if ap != 0u64 { starts = apply_contractions(v0 | v_32, v1 | v_32, ap, starts) }
+    if ap != 0u64 { starts = apply_contractions(v0 | v_32, v1 | v_32, ap, starts, ~outside) }
 
     // Blanks before a newline: stop at the start of that whitespace run.
     let sp_nl = m_nl & (m_hs << 1u64)
@@ -770,17 +876,17 @@ fn simd_start_bitmap_64(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
         if (m_hs & (1u64 << (b_idx - 1u64))) != 0u64 {
             starts &= ws_run_keep(~m_ws & ((1u64 << b_idx) - 1u64))
         }
-        return starts
+        return if sp_nl == 0u64 { starts | end_bit(m_ws, outside, b_idx) } else { starts }
     }
 
-    if (m_hs & 9223372036854775808u64) != 0u64 { starts &= ws_run_keep(~m_ws) }
+    starts &= ws_run_keep(~m_ws)
     starts
 }
 
 /// 64-byte AVX2 start-bitmap for Llama 3 / cl100k (\p{N}{1,3})!
 @inline(always)
 @overflow(wrap)
-fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+fn simd_start_bitmap_64_llama3(win: [u8], v0: simd<u8, 32>, v1: simd<u8, 32>, outside: u64) -> u64 {
     let v_hi = std.simd.u8x32.splat(128u8)
     let v_zero = std.simd.u8x32.splat(0u8)
     let v_32 = std.simd.u8x32.splat(32u8)
@@ -793,14 +899,12 @@ fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 
     let bad0 = ((v0 & v_hi) != v_zero) | (v0 == v_vt) | (v0 == v_ff)
     let bad1 = ((v1 & v_hi) != v_zero) | (v1 == v_vt) | (v1 == v_ff)
-    let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
-        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+    let m_special = mask_64(bad0, bad1)
+    let (na_let, na_lead, m_bad) = common_non_ascii(win, m_special, outside)
     if (m_bad & 1u64) != 0u64 { return 0u64 }
 
-    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0 | v_32, 'a', 'z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1 | v_32, 'a', 'z')).to_u64() << 32u64)
-    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_let = na_let | mask_64(bytes_in(v0 | v_32, 'a', 'z'), bytes_in(v1 | v_32, 'a', 'z'))
+    let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
     let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
     let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr)).to_u64()
@@ -813,7 +917,8 @@ fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let m_dig4 = m_dig & (m_dig << 1u64) & (m_dig << 2u64) & (m_dig << 3u64)
 
     let m_oth = ~(m_let | m_dig | m_ws)
-    let single_o = m_oth & ~((m_oth | m_sp) << 1u64)
+    let first_o = m_oth & ~((m_oth | m_sp) << 1u64)
+    let single_o = (first_o & ~na_lead) | ((first_o & na_lead) << 2u64)
     let cont_l = m_let & ((m_let | m_hs | single_o) << 1u64)
     let cont_d = m_dig & (m_dig << 1u64)
     let cont_o = m_oth & ((m_oth | m_sp) << 1u64)
@@ -836,7 +941,7 @@ fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let m_ap = std.simd.boolx32.bitmask(v0 == v_apos).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_apos).to_u64() << 32u64)
     let ap = m_ap & (starts | 1u64)
-    if ap != 0u64 { starts = apply_contractions(v0 | v_32, v1 | v_32, ap, starts) }
+    if ap != 0u64 { starts = apply_contractions(v0 | v_32, v1 | v_32, ap, starts, ~outside) }
 
     // Blanks before a newline: stop at the start of that whitespace run.
     let sp_nl = m_nl & (m_hs << 1u64)
@@ -849,10 +954,10 @@ fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
         if (m_hs & (1u64 << (b_idx - 1u64))) != 0u64 {
             starts &= ws_run_keep(~m_ws & ((1u64 << b_idx) - 1u64))
         }
-        return starts
+        return if sp_nl == 0u64 { starts | end_bit(m_ws, outside, b_idx) } else { starts }
     }
 
-    if (m_hs & 9223372036854775808u64) != 0u64 { starts &= ws_run_keep(~m_ws) }
+    starts &= ws_run_keep(~m_ws)
     if (m_dig & 9223372036854775808u64) != 0u64 {
         let non_d = ~m_dig
         if non_d == 0u64 { return 0u64 }
@@ -862,562 +967,6 @@ fn simd_start_bitmap_64_llama3(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
         }
     }
     starts
-}
-
-/// Pure LEAF zero-spill 2-wide pipelined AVX2 + cache runner for Qwen3 (EXACT V20 — ZERO REGRESSION!).
-@inline(always)
-@overflow(wrap)
-fn encode_fast_run_body(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-    c_shift: u64,
-    c_mask: u64,
-    m_shift: u64,
-    m_mask: u64,
-    c_salloc: u64,
-    c_malloc: u64,
-) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
-        return (start_pos, 0u64, 0u64)
-    }
-    let limit = seg_end - 80u64
-    let pos = start_pos
-    let n_out: u64 = 0u64
-    while pos <= limit && n_out < 952u64 {
-        let win = data[pos..pos + 80u64]
-        let v0 = std.simd.u8x32.load(win, 0u64)
-        let v1 = std.simd.u8x32.load(win, 32u64)
-        let ends = simd_start_bitmap_64(v0, v1)
-        if ends == 0u64 {
-            return (pos, n_out, 18446744073709551615u64)
-        }
-        let k: u64 = 0u64
-        while ends != 0u64 && n_out < 960u64 {
-            while (ends & (ends - 1u64)) != 0u64 && n_out < 960u64 {
-                let k1 = std.u64.trailing_zeros(ends)
-                let e1 = ends & (ends - 1u64)
-                let k2 = std.u64.trailing_zeros(e1)
-                let len0 = k1 - k
-                let len1 = k2 - k1
-                if (len0 | len1) > 7u64 { break }
-                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let sk0 = sc[sl0]
-                let tv0 = sc[sl0 + 1u64]
-                let sk1 = sc[sl1]
-                let tv1 = sc[sl1 + 1u64]
-                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
-                dst[n_out] = tv0.to_u32()
-                dst[n_out + 1u64] = tv1.to_u32()
-                n_out += 2u64
-                k = k2
-                ends = e1 & (e1 - 1u64)
-            }
-            if ends == 0u64 || n_out >= 960u64 { break }
-            let next_k = std.u64.trailing_zeros(ends)
-            let len = next_k - k
-            if len <= 7u64 {
-                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
-                let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
-                let slot = idx << 1u64
-                let val: u64 = 0u64
-                if sc[slot] == ckey {
-                    val = sc[slot + 1u64]
-                } else if sc[slot + 2u64] == ckey {
-                    val = sc[slot + 3u64]
-                } else {
-                    let didx = (idx + 2u64) & c_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 1u64
-                        let dk = sc[dslot]
-                        if dk == ckey {
-                            val = sc[dslot + 1u64]
-                            found = true
-                            break
-                        }
-                        if dk == 0u64 { break }
-                        didx = (didx + 1u64) & c_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if val < 262144u64 {
-                    dst[n_out] = val.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = val >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (val >> 32u64) & 63u64
-                        let soff = val & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (val & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
-                            n_out += 3u64
-                        } else {
-                            n_out += 2u64
-                        }
-                    }
-                }
-            } else if len <= 15u64 {
-                let lo = std.bytes.load_u64_le(win, k)
-                let tail_len = len - 8u64
-                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
-                let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> m_shift) & m_mask
-                let slot = idx << 2u64
-                let mv0: u64 = 0u64
-                let mv1: u64 = 0u64
-                if mc[slot + 1u64] == hi && mc[slot] == lo {
-                    mv0 = mc[slot + 2u64]
-                    mv1 = mc[slot + 3u64]
-                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
-                    mv0 = mc[slot + 6u64]
-                    mv1 = mc[slot + 7u64]
-                } else {
-                    let didx = (idx + 2u64) & m_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 2u64
-                        let dhi = mc[dslot + 1u64]
-                        if dhi == hi && mc[dslot] == lo {
-                            mv0 = mc[dslot + 2u64]
-                            mv1 = mc[dslot + 3u64]
-                            found = true
-                            break
-                        }
-                        if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & m_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if mv0 < 262144u64 {
-                    dst[n_out] = mv0.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = mv0 >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (mv0 >> 32u64) & 63u64
-                        let soff = mv0 & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (mv0 & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
-                            if cnt >= 4u64 {
-                                dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
-                                if cnt >= 5u64 {
-                                    dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
-                                    if cnt >= 6u64 {
-                                        dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
-                                    }
-                                }
-                            }
-                        }
-                        n_out += cnt
-                    }
-                }
-            } else {
-                if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[c_salloc + len]
-                    if sval != 0u64 {
-                        if sval < 262144u64 {
-                            dst[n_out] = sval.to_u32()
-                            n_out += 1u64
-                        } else {
-                            let cnt = sval >> 54u64
-                            dst[n_out] = (sval & 262143u64).to_u32()
-                            dst[n_out + 1u64] = ((sval >> 18u64) & 262143u64).to_u32()
-                            if cnt >= 3u64 {
-                                dst[n_out + 2u64] = ((sval >> 36u64) & 262143u64).to_u32()
-                                n_out += 3u64
-                            } else {
-                                n_out += 2u64
-                            }
-                        }
-                        k = next_k
-                        ends = ends & (ends - 1u64)
-                        continue
-                    }
-                }
-                return (pos + k, n_out, pos + next_k)
-            }
-            k = next_k
-            ends = ends & (ends - 1u64)
-        }
-        pos += k
-    }
-    (pos, n_out, 0u64)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_small(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_mid(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_body(data, start_pos, seg_end, sc, mc, lt, mut dst, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_wide(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_body(data, start_pos, seg_end, sc, mc, lt, mut dst, WIDE_CACHE_SHIFT, WIDE_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, WIDE_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_grown(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    let c_mask = ((sc.len() - 66u64) >> 1u64) - 1u64
-    let m_mask = ((mc.len() - 4u64) >> 2u64) - 1u64
-    encode_fast_run_body(data, start_pos, seg_end, sc, mc, lt, mut dst, std.u64.leading_zeros(c_mask), c_mask, std.u64.leading_zeros(m_mask), m_mask, scache_alloc(c_mask), mcache_alloc(m_mask))
-}
-
-@inline(always)
-fn encode_fast_run(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    if sc.len() == SCACHE_ALLOC + 64u64 && mc.len() == MCACHE_ALLOC {
-        encode_fast_run_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == MID_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_mid(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == WIDE_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_wide(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else {
-        encode_fast_run_grown(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    }
-}
-
-/// Pure LEAF zero-spill 2-wide pipelined AVX2 + cache runner for Llama 3 / cl100k!
-@inline(always)
-@overflow(wrap)
-fn encode_fast_run_llama3_body(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-    c_shift: u64,
-    c_mask: u64,
-    m_shift: u64,
-    m_mask: u64,
-    c_salloc: u64,
-    c_malloc: u64,
-) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
-        return (start_pos, 0u64, 0u64)
-    }
-    let limit = seg_end - 80u64
-    let pos = start_pos
-    let n_out: u64 = 0u64
-    while pos <= limit && n_out < 952u64 {
-        let win = data[pos..pos + 80u64]
-        let v0 = std.simd.u8x32.load(win, 0u64)
-        let v1 = std.simd.u8x32.load(win, 32u64)
-        let ends = simd_start_bitmap_64_llama3(v0, v1)
-        if ends == 0u64 {
-            return (pos, n_out, 18446744073709551615u64)
-        }
-        let k: u64 = 0u64
-        while ends != 0u64 && n_out < 960u64 {
-            while (ends & (ends - 1u64)) != 0u64 && n_out < 960u64 {
-                let k1 = std.u64.trailing_zeros(ends)
-                let e1 = ends & (ends - 1u64)
-                let k2 = std.u64.trailing_zeros(e1)
-                let len0 = k1 - k
-                let len1 = k2 - k1
-                if (len0 | len1) > 7u64 { break }
-                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let sk0 = sc[sl0]
-                let tv0 = sc[sl0 + 1u64]
-                let sk1 = sc[sl1]
-                let tv1 = sc[sl1 + 1u64]
-                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
-                dst[n_out] = tv0.to_u32()
-                dst[n_out + 1u64] = tv1.to_u32()
-                n_out += 2u64
-                k = k2
-                ends = e1 & (e1 - 1u64)
-            }
-            if ends == 0u64 || n_out >= 960u64 { break }
-            let next_k = std.u64.trailing_zeros(ends)
-            let len = next_k - k
-            if len <= 7u64 {
-                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
-                let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
-                let slot = idx << 1u64
-                let val: u64 = 0u64
-                if sc[slot] == ckey {
-                    val = sc[slot + 1u64]
-                } else if sc[slot + 2u64] == ckey {
-                    val = sc[slot + 3u64]
-                } else {
-                    let didx = (idx + 2u64) & c_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 1u64
-                        let dk = sc[dslot]
-                        if dk == ckey {
-                            val = sc[dslot + 1u64]
-                            found = true
-                            break
-                        }
-                        if dk == 0u64 { break }
-                        didx = (didx + 1u64) & c_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if val < 262144u64 {
-                    dst[n_out] = val.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = val >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (val >> 32u64) & 63u64
-                        let soff = val & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (val & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
-                            n_out += 3u64
-                        } else {
-                            n_out += 2u64
-                        }
-                    }
-                }
-            } else if len <= 15u64 {
-                let lo = std.bytes.load_u64_le(win, k)
-                let tail_len = len - 8u64
-                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
-                let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> m_shift) & m_mask
-                let slot = idx << 2u64
-                let mv0: u64 = 0u64
-                let mv1: u64 = 0u64
-                if mc[slot + 1u64] == hi && mc[slot] == lo {
-                    mv0 = mc[slot + 2u64]
-                    mv1 = mc[slot + 3u64]
-                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
-                    mv0 = mc[slot + 6u64]
-                    mv1 = mc[slot + 7u64]
-                } else {
-                    let didx = (idx + 2u64) & m_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 2u64
-                        let dhi = mc[dslot + 1u64]
-                        if dhi == hi && mc[dslot] == lo {
-                            mv0 = mc[dslot + 2u64]
-                            mv1 = mc[dslot + 3u64]
-                            found = true
-                            break
-                        }
-                        if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & m_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if mv0 < 262144u64 {
-                    dst[n_out] = mv0.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = mv0 >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (mv0 >> 32u64) & 63u64
-                        let soff = mv0 & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (mv0 & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
-                            if cnt >= 4u64 {
-                                dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
-                                if cnt >= 5u64 {
-                                    dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
-                                    if cnt >= 6u64 {
-                                        dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
-                                    }
-                                }
-                            }
-                        }
-                        n_out += cnt
-                    }
-                }
-            } else {
-                if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[c_salloc + len]
-                    if sval != 0u64 {
-                        if sval < 262144u64 {
-                            dst[n_out] = sval.to_u32()
-                            n_out += 1u64
-                        } else {
-                            let cnt = sval >> 54u64
-                            dst[n_out] = (sval & 262143u64).to_u32()
-                            dst[n_out + 1u64] = ((sval >> 18u64) & 262143u64).to_u32()
-                            if cnt >= 3u64 {
-                                dst[n_out + 2u64] = ((sval >> 36u64) & 262143u64).to_u32()
-                                n_out += 3u64
-                            } else {
-                                n_out += 2u64
-                            }
-                        }
-                        k = next_k
-                        ends = ends & (ends - 1u64)
-                        continue
-                    }
-                }
-                return (pos + k, n_out, pos + next_k)
-            }
-            k = next_k
-            ends = ends & (ends - 1u64)
-        }
-        pos += k
-    }
-    (pos, n_out, 0u64)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_llama3_small(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_llama3_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_llama3_mid(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_llama3_body(data, start_pos, seg_end, sc, mc, lt, mut dst, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_llama3_wide(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_llama3_body(data, start_pos, seg_end, sc, mc, lt, mut dst, WIDE_CACHE_SHIFT, WIDE_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, WIDE_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_llama3_grown(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    let c_mask = ((sc.len() - 66u64) >> 1u64) - 1u64
-    let m_mask = ((mc.len() - 4u64) >> 2u64) - 1u64
-    encode_fast_run_llama3_body(data, start_pos, seg_end, sc, mc, lt, mut dst, std.u64.leading_zeros(c_mask), c_mask, std.u64.leading_zeros(m_mask), m_mask, scache_alloc(c_mask), mcache_alloc(m_mask))
-}
-
-@inline(always)
-fn encode_fast_run_llama3(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    if sc.len() == SCACHE_ALLOC + 64u64 && mc.len() == MCACHE_ALLOC {
-        encode_fast_run_llama3_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == MID_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_llama3_mid(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == WIDE_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_llama3_wide(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else {
-        encode_fast_run_llama3_grown(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    }
 }
 
 @inline(always)
@@ -1450,260 +999,6 @@ fn piece_needs_nfc(data: [u8], start: u64, end: u64) -> bool {
         }
     }
     false
-}
-
-/// Zero-exit 64-byte AVX2 pre-tokenizer + 2-wide pipelined cache runner (Qwen3 V20)!
-@inline(never)
-@overflow(wrap)
-fn encode_seg_simd_sess(
-    tok: Tokenizer,
-    data: [u8],
-    seg_start: u64,
-    seg_end: u64,
-    check_nfc: bool,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) -> bool {
-    if seg_end > data.len() || sess.scache.len() < SCACHE_ALLOC + 64u64 || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
-        return false
-    }
-    let dst_buf = std.mem.take(mut sess.chunk_out)
-    if dst_buf.len() < 1024u64 {
-        sess.chunk_out = move dst_buf
-        return false
-    }
-    let pos = seg_start
-    let use_fast = tok.vocab_size <= 262144u64
-    while use_fast && pos + 80u64 <= seg_end {
-        if data[pos] >= 128u8 {
-            while pos < seg_end && data[pos] >= 128u8 {
-                let end = next_piece_scalar(data, pos, seg_end)
-                if check_nfc && piece_needs_nfc(data, pos, end) {
-                    sess.chunk_out = move dst_buf
-                    return true
-                }
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            }
-            continue
-        }
-        let sc = sess.scache.view_of()
-        let mc = sess.mcache.view_of()
-        let lt = sess.l_toks.view_of()
-        let dst = dst_buf.view_of_mut()
-        let (new_pos, n_out, miss_end) = encode_fast_run(data, pos, seg_end, sc, mc, lt, mut dst)
-        if n_out > 0u64 {
-            let used = out.len()
-            out.items.reserve(n_out)
-            out.items.copy_from_slice(used, dst, 0u64, n_out)
-        }
-        pos = new_pos
-        if miss_end == 18446744073709551615u64 {
-            let end = next_piece_scalar(data, pos, seg_end)
-            if check_nfc && piece_needs_nfc(data, pos, end) {
-                sess.chunk_out = move dst_buf
-                return true
-            }
-            encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-            pos = end
-        } else if miss_end != 0u64 {
-            if miss_end - pos > 15u64 {
-                encode_long_piece(tok, data, pos, miss_end, mut sess, mut out)
-            } else {
-                encode_piece_sess_ool(tok, data, pos, miss_end, mut sess, mut out)
-            }
-            pos = miss_end
-        }
-    }
-    sess.chunk_out = move dst_buf
-    while pos + 40u64 <= seg_end {
-        let v = std.simd.u8x32.load(data, pos)
-        let ends = simd_start_bitmap_32(v)
-        if ends != 0u32 {
-            let k: u64 = 0u64
-            while ends != 0u32 {
-                let next_k = std.u32.trailing_zeros(ends).to_u64()
-                encode_piece_sess_ool(tok, data, pos + k, pos + next_k, mut sess, mut out)
-                k = next_k
-                ends = ends & (ends - 1u32)
-            }
-            pos += k
-        } else {
-            let end = next_piece_scalar(data, pos, seg_end)
-            if check_nfc && piece_needs_nfc(data, pos, end) { return true }
-            encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-            pos = end
-        }
-    }
-    while pos < seg_end {
-        let end = next_piece_scalar(data, pos, seg_end)
-        if check_nfc && piece_needs_nfc(data, pos, end) { return true }
-        encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-        pos = end
-    }
-    false
-}
-
-/// 64-byte AVX2 + 2-wide pipelined cache runner for Llama 3!
-@inline(never)
-@overflow(wrap)
-fn encode_seg_llama3_sess(
-    tok: Tokenizer,
-    data: [u8],
-    seg_start: u64,
-    seg_end: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    if seg_end > data.len() || sess.scache.len() < SCACHE_ALLOC + 64u64 || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
-        return
-    }
-    let dst_buf = std.mem.take(mut sess.chunk_out)
-    if dst_buf.len() < 1024u64 {
-        sess.chunk_out = move dst_buf
-        return
-    }
-    let pos = seg_start
-    let use_fast = tok.vocab_size <= 262144u64
-    while use_fast && pos + 80u64 <= seg_end {
-        if data[pos] >= 128u8 {
-            while pos < seg_end && data[pos] >= 128u8 {
-                let end = next_piece_llama3(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            }
-            continue
-        }
-        let sc = sess.scache.view_of()
-        let mc = sess.mcache.view_of()
-        let lt = sess.l_toks.view_of()
-        let dst = dst_buf.view_of_mut()
-        let (new_pos, n_out, miss_end) = encode_fast_run_llama3(data, pos, seg_end, sc, mc, lt, mut dst)
-        if n_out > 0u64 {
-            let used = out.len()
-            out.items.reserve(n_out)
-            out.items.copy_from_slice(used, dst, 0u64, n_out)
-        }
-        pos = new_pos
-        if miss_end == 18446744073709551615u64 {
-            let end = next_piece_llama3(data, pos, seg_end)
-            encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-            pos = end
-        } else if miss_end != 0u64 {
-            if miss_end - pos > 15u64 {
-                encode_long_piece(tok, data, pos, miss_end, mut sess, mut out)
-            } else {
-                encode_piece_sess_ool(tok, data, pos, miss_end, mut sess, mut out)
-            }
-            pos = miss_end
-        }
-    }
-    sess.chunk_out = move dst_buf
-    while pos < seg_end {
-        let end = next_piece_llama3(data, pos, seg_end)
-        encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-        pos = end
-    }
-}
-
-/// DeepSeek-V3 exact 3-stage splitter (zero intermediate allocations!).
-@inline(never)
-@overflow(wrap)
-fn encode_seg_deepseek_sess(
-    tok: Tokenizer,
-    data: [u8],
-    seg_start: u64,
-    seg_end: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    // Stage 1: Split on \p{N}{1,3} (Isolated)
-    let pos = seg_start
-    let gap_start = seg_start
-    while pos < seg_end {
-        let (cp, cl) = decode_utf8_cp(data, pos, seg_end)
-        if unicode_gc(cp) == GC_N {
-            if gap_start < pos {
-                encode_ds_stage2_sess(tok, data, gap_start, pos, mut sess, mut out)
-            }
-            let num_end = scan_uni_numbers(data, pos + cl, seg_end, 3u64)
-            encode_piece_sess_ool(tok, data, pos, num_end, mut sess, mut out)
-            pos = num_end
-            gap_start = num_end
-        } else {
-            pos += cl
-        }
-    }
-    if gap_start < seg_end {
-        encode_ds_stage2_sess(tok, data, gap_start, seg_end, mut sess, mut out)
-    }
-}
-
-@overflow(wrap)
-fn encode_ds_stage2_sess(
-    tok: Tokenizer,
-    data: [u8],
-    seg_start: u64,
-    seg_end: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    // Stage 2: Split on CJK [\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+ (Isolated)
-    let pos = seg_start
-    let gap_start = seg_start
-    while pos < seg_end {
-        let (cp, cl) = decode_utf8_cp(data, pos, seg_end)
-        if is_ds_cjk(cp) {
-            if gap_start < pos {
-                encode_ds_stage3_sess(tok, data, gap_start, pos, mut sess, mut out)
-            }
-            let cjk_end = pos + cl
-            while cjk_end < seg_end {
-                let (cp2, cl2) = decode_utf8_cp(data, cjk_end, seg_end)
-                if !is_ds_cjk(cp2) { break }
-                cjk_end += cl2
-            }
-            encode_piece_sess_ool(tok, data, pos, cjk_end, mut sess, mut out)
-            pos = cjk_end
-            gap_start = cjk_end
-        } else {
-            pos += cl
-        }
-    }
-    if gap_start < seg_end {
-        encode_ds_stage3_sess(tok, data, gap_start, seg_end, mut sess, mut out)
-    }
-}
-
-@overflow(wrap)
-fn encode_ds_stage3_sess(
-    tok: Tokenizer,
-    data: [u8],
-    seg_start: u64,
-    seg_end: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    // Stage 3: Split(DeepSeek main regex, Isolated)
-    let pos = seg_start
-    let gap_start = seg_start
-    while pos < seg_end {
-        let m_end = match_ds_step3(data, pos, seg_end)
-        if m_end > pos {
-            if gap_start < pos {
-                encode_piece_sess_ool(tok, data, gap_start, pos, mut sess, mut out)
-            }
-            encode_piece_sess_ool(tok, data, pos, m_end, mut sess, mut out)
-            pos = m_end
-            gap_start = m_end
-        } else {
-            let (_, cl) = decode_utf8_cp(data, pos, seg_end)
-            pos += cl
-        }
-    }
-    if gap_start < seg_end {
-        encode_piece_sess_ool(tok, data, gap_start, seg_end, mut sess, mut out)
-    }
 }
 
 @overflow(wrap)
@@ -2086,7 +1381,7 @@ fn run_pretok_pipeline_pieces(steps: [PreTokStep], src: [u8], is_first: bool) ->
 /// 64-byte AVX2 start-bitmap for GPT-2 (`?L+ | ?N+ | ?O+ | \s+(?!\S) | \s+`)!
 @inline(always)
 @overflow(wrap)
-fn simd_start_bitmap_64_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+fn simd_start_bitmap_64_gpt2(win: [u8], v0: simd<u8, 32>, v1: simd<u8, 32>, outside: u64) -> u64 {
     let v_hi = std.simd.u8x32.splat(128u8)
     let v_zero = std.simd.u8x32.splat(0u8)
     let v_32 = std.simd.u8x32.splat(32u8)
@@ -2099,14 +1394,12 @@ fn simd_start_bitmap_64_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 
     let bad0 = (v0 & v_hi) != v_zero
     let bad1 = (v1 & v_hi) != v_zero
-    let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
-        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+    let m_special = mask_64(bad0, bad1)
+    let (na_let, _, m_bad) = common_non_ascii(win, m_special, outside)
     if (m_bad & 1u64) != 0u64 { return 0u64 }
 
-    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0 | v_32, 'a', 'z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1 | v_32, 'a', 'z')).to_u64() << 32u64)
-    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_let = na_let | mask_64(bytes_in(v0 | v_32, 'a', 'z'), bytes_in(v1 | v_32, 'a', 'z'))
+    let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
     let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
     let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr) | (v0 == v_tab) | (v0 == v_vt) | (v0 == v_ff)).to_u64()
@@ -2124,7 +1417,7 @@ fn simd_start_bitmap_64_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let m_ap = std.simd.boolx32.bitmask(v0 == v_apos).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_apos).to_u64() << 32u64)
     let ap = m_ap & (starts | 1u64)
-    if ap != 0u64 { starts = apply_contractions(v0, v1, ap, starts) }
+    if ap != 0u64 { starts = apply_contractions(v0, v1, ap, starts, ~outside) }
 
     if m_bad != 0u64 {
         let b_idx = std.u64.trailing_zeros(m_bad)
@@ -2140,7 +1433,7 @@ fn simd_start_bitmap_64_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
             if ws_run_start == 0u64 { return 0u64 }
             starts &= (1u64 << (ws_run_start + 1u64)) - 1u64
         }
-        return starts
+        return starts | end_bit(m_ws, outside, b_idx)
     }
 
     if (m_ws & 9223372036854775808u64) != 0u64 {
@@ -2157,7 +1450,7 @@ fn simd_start_bitmap_64_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 /// 64-byte AVX2 start-bitmap for GPT-4o (o200k_base)!
 @inline(always)
 @overflow(wrap)
-fn simd_start_bitmap_64_o200k(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+fn simd_start_bitmap_64_o200k(v0: simd<u8, 32>, v1: simd<u8, 32>, outside: u64) -> u64 {
     let v_hi = std.simd.u8x32.splat(128u8)
     let v_zero = std.simd.u8x32.splat(0u8)
     let v_32 = std.simd.u8x32.splat(32u8)
@@ -2172,15 +1465,12 @@ fn simd_start_bitmap_64_o200k(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let bad0 = ((v0 & v_hi) != v_zero) | (v0 == v_apos) | (v0 == v_vt) | (v0 == v_ff)
     let bad1 = ((v1 & v_hi) != v_zero) | (v1 == v_apos) | (v1 == v_vt) | (v1 == v_ff)
     let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
-        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64) | outside
     if (m_bad & 1u64) != 0u64 { return 0u64 }
 
-    let m_up = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, 'A', 'Z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, 'A', 'Z')).to_u64() << 32u64)
-    let m_lo = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, 'a', 'z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, 'a', 'z')).to_u64() << 32u64)
-    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_up = mask_64(bytes_in(v0, 'A', 'Z'), bytes_in(v1, 'A', 'Z'))
+    let m_lo = mask_64(bytes_in(v0, 'a', 'z'), bytes_in(v1, 'a', 'z'))
+    let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
     let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
     let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr)).to_u64()
@@ -2232,7 +1522,7 @@ fn simd_start_bitmap_64_o200k(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
         return starts
     }
 
-    if (m_hs & 9223372036854775808u64) != 0u64 { starts &= ws_run_keep(~m_ws) }
+    starts &= ws_run_keep(~m_ws)
     if (m_dig & 9223372036854775808u64) != 0u64 {
         let non_d = ~m_dig
         if non_d == 0u64 { return 0u64 }
@@ -2247,7 +1537,7 @@ fn simd_start_bitmap_64_o200k(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 /// 64-byte AVX2 start-bitmap for DeepSeek-V3!
 @inline(always)
 @overflow(wrap)
-fn simd_start_bitmap_64_deepseek(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+fn simd_start_bitmap_64_deepseek(v0: simd<u8, 32>, v1: simd<u8, 32>, outside: u64) -> u64 {
     let v_32 = std.simd.u8x32.splat(32u8)
     let v_lf = std.simd.u8x32.splat('\n')
     let v_cr = std.simd.u8x32.splat('\r')
@@ -2258,13 +1548,11 @@ fn simd_start_bitmap_64_deepseek(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let bad0 = ((v0 < v_32) & (v0 != v_lf) & (v0 != v_cr) & (v0 != v_tab)) | (v0 >= v_del)
     let bad1 = ((v1 < v_32) & (v1 != v_lf) & (v1 != v_cr) & (v1 != v_tab)) | (v1 >= v_del)
     let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
-        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64) | outside
     if (m_bad & 1u64) != 0u64 { return 0u64 }
 
-    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0 | v_32, 'a', 'z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1 | v_32, 'a', 'z')).to_u64() << 32u64)
-    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_let = mask_64(bytes_in(v0 | v_32, 'a', 'z'), bytes_in(v1 | v_32, 'a', 'z'))
+    let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
     let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
     let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr)).to_u64()
@@ -2311,7 +1599,7 @@ fn simd_start_bitmap_64_deepseek(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
         return starts
     }
 
-    if (m_hs & 9223372036854775808u64) != 0u64 { starts &= ws_run_keep(~m_ws) }
+    starts &= ws_run_keep(~m_ws)
     if (m_dig & 9223372036854775808u64) != 0u64 {
         let non_d = ~m_dig
         if non_d == 0u64 { return 0u64 }
@@ -2327,7 +1615,7 @@ fn simd_start_bitmap_64_deepseek(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 /// (SmolLM2, StarCoder2, and any future model using Digits + ByteLevel!).
 @inline(always)
 @overflow(wrap)
-fn simd_start_bitmap_64_digits_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
+fn simd_start_bitmap_64_digits_gpt2(win: [u8], v0: simd<u8, 32>, v1: simd<u8, 32>, outside: u64) -> u64 {
     let v_hi = std.simd.u8x32.splat(128u8)
     let v_zero = std.simd.u8x32.splat(0u8)
     let v_32 = std.simd.u8x32.splat(32u8)
@@ -2340,14 +1628,12 @@ fn simd_start_bitmap_64_digits_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
 
     let bad0 = (v0 & v_hi) != v_zero
     let bad1 = (v1 & v_hi) != v_zero
-    let m_bad = std.simd.boolx32.bitmask(bad0).to_u64()
-        | (std.simd.boolx32.bitmask(bad1).to_u64() << 32u64)
+    let m_special = mask_64(bad0, bad1)
+    let (na_let, _, m_bad) = common_non_ascii(win, m_special, outside)
     if (m_bad & 1u64) != 0u64 { return 0u64 }
 
-    let m_let = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0 | v_32, 'a', 'z')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1 | v_32, 'a', 'z')).to_u64() << 32u64)
-    let m_dig = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v0, '0', '9')).to_u64()
-        | (std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v1, '0', '9')).to_u64() << 32u64)
+    let m_let = na_let | mask_64(bytes_in(v0 | v_32, 'a', 'z'), bytes_in(v1 | v_32, 'a', 'z'))
+    let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
     let m_sp = std.simd.boolx32.bitmask(v0 == v_32).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_32).to_u64() << 32u64)
     let m_nl = std.simd.boolx32.bitmask((v0 == v_lf) | (v0 == v_cr) | (v0 == v_tab) | (v0 == v_vt) | (v0 == v_ff)).to_u64()
@@ -2364,7 +1650,7 @@ fn simd_start_bitmap_64_digits_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
     let m_ap = std.simd.boolx32.bitmask(v0 == v_apos).to_u64()
         | (std.simd.boolx32.bitmask(v1 == v_apos).to_u64() << 32u64)
     let ap = m_ap & (starts | 1u64)
-    if ap != 0u64 { starts = apply_contractions(v0, v1, ap, starts) }
+    if ap != 0u64 { starts = apply_contractions(v0, v1, ap, starts, ~outside) }
 
     if m_bad != 0u64 {
         let b_idx = std.u64.trailing_zeros(m_bad)
@@ -2380,7 +1666,7 @@ fn simd_start_bitmap_64_digits_gpt2(v0: simd<u8, 32>, v1: simd<u8, 32>) -> u64 {
             if ws_run_start == 0u64 { return 0u64 }
             starts &= (1u64 << (ws_run_start + 1u64)) - 1u64
         }
-        return starts
+        return starts | end_bit(m_ws, outside, b_idx)
     }
 
     if (m_ws & 9223372036854775808u64) != 0u64 {
@@ -2414,1301 +1700,352 @@ fn next_piece_digits_gpt2(data: [u8], pos: u64, end: u64) -> u64 {
     next_piece_gpt2(data, pos, end)
 }
 
-/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for Digits(individual) + ByteLevel!
+/// `bound` is the next digit or CJK character, which the main regex must not cross. It is kept between
+/// calls because looking for it again for every piece would be quadratic.
+@overflow(wrap)
+fn next_piece_deepseek(data: [u8], pos: u64, end: u64, mut bound: u64) -> u64 {
+    let (cp, cl) = decode_utf8_cp(data, pos, end)
+    if unicode_gc(cp) == GC_N { return scan_uni_numbers(data, pos + cl, end, 3u64) }
+    if is_ds_cjk(cp) {
+        let e = pos + cl
+        while e < end {
+            let (cp2, cl2) = decode_utf8_cp(data, e, end)
+            if !is_ds_cjk(cp2) { break }
+            e += cl2
+        }
+        return e
+    }
+    if pos >= bound {
+        bound = pos + cl
+        while bound < end {
+            let (cp2, cl2) = decode_utf8_cp(data, bound, end)
+            if unicode_gc(cp2) == GC_N || is_ds_cjk(cp2) { break }
+            bound += cl2
+        }
+    }
+    let m_end = match_ds_step3(data, pos, bound)
+    if m_end > pos { return m_end }
+    // Unmatched text up to the next match or `bound`.
+    let gp = pos + cl
+    while gp < bound {
+        if match_ds_step3(data, gp, bound) > gp { break }
+        let (_, gcl) = decode_utf8_cp(data, gp, bound)
+        gp += gcl
+    }
+    gp
+}
+
+/// Appends the positions of the bits of `starts` to `ends`. A loop over the bits would mispredict its end.
 @inline(always)
 @overflow(wrap)
-fn encode_fast_run_digits_gpt2_body(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-    c_shift: u64,
-    c_mask: u64,
-    m_shift: u64,
-    m_mask: u64,
-    c_salloc: u64,
-    c_malloc: u64,
-) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
-        return (start_pos, 0u64, 0u64)
+fn push_starts(starts: u64, base: u32, m: u64, mut ends: [u32], bit_positions: [simd<u32, 8>]) -> u64 {
+    if ends.len() < 8u64 || bit_positions.len() < 257u64 { return m }
+    let limit = ends.len() - 8u64
+    let at = m + 1u64
+    let bits = starts
+    let offset = std.simd.u32x8.splat(base)
+    let step = bit_positions[256u64]
+    for _ in 0u64..8u64 {
+        if at > limit { break }
+        let byte = bits & 255u64
+        std.simd.u32x8.store_slice(bit_positions[byte] + offset, mut ends, at)
+        at += std.u64.popcount(byte)
+        bits = bits >> 8u64
+        offset = offset + step
     }
-    let limit = seg_end - 80u64
-    let pos = start_pos
-    let n_out: u64 = 0u64
-    while pos <= limit && n_out < 952u64 {
-        let win = data[pos..pos + 80u64]
+    at - 1u64
+}
+
+/// Keeps positions within 32 bits.
+const MAX_SCAN: u64 = 2147483648u64
+
+@inline(always)
+fn is_ascii_ws(b: u8) -> bool { b == 32u8 || (b >= 9u8 && b <= 13u8) }
+
+/// Finds Qwen3 pieces in fixed 64-byte blocks. A block only needs a few bits of the one before it, so the
+/// CPU can work on several at once. Stops at rare characters and at blanks before a newline.
+/// Returns the number of pieces in `ends` and the block it stopped at.
+@inline(never)
+@overflow(wrap)
+fn scan_blocks_qwen3(data: [u8], origin: u64, start: u64, end: u64, m0: u64, mut ends: [u32], bit_positions: [simd<u32, 8>]) -> (u64, u64) {
+    let base = start
+    let m = m0
+    if end > data.len() || ends.len() < SCAN_PIECES + 16u64 || bit_positions.len() < 257u64 { return (m, base) }
+    let v_32 = std.simd.u8x32.splat(32u8)
+    let v_128 = std.simd.u8x32.splat(128u8)
+    let v_zero = std.simd.u8x32.splat(0u8)
+    let v_tab = std.simd.u8x32.splat('\t')
+    let v_lf = std.simd.u8x32.splat('\n')
+    let v_cr = std.simd.u8x32.splat('\r')
+    let v_apos = std.simd.u8x32.splat('\'')
+    // The last byte of each mask of the previous block, as bit 0.
+    let p_let: u64 = 0u64
+    let p_hs: u64 = 0u64
+    let p_sp: u64 = 0u64
+    let p_oth: u64 = 0u64
+    let p_nl: u64 = 0u64
+    let p_single: u64 = 0u64
+    // Bytes that belong to a character or symbol from the previous block.
+    let p_known: u64 = 0u64
+    let p_na_let: u64 = 0u64
+    let p_single_in: u64 = 0u64
+    // Starts that a contraction in the previous block removes and adds.
+    let p_drop: u64 = 1u64
+    let p_add: u64 = 0u64
+    let first: u64 = 1u64
+    while base + 72u64 <= end && base - origin < MAX_SCAN && m <= SCAN_PIECES - 64u64 {
+        let win = data[base..base + 72u64]
         let v0 = std.simd.u8x32.load(win, 0u64)
         let v1 = std.simd.u8x32.load(win, 32u64)
-        let ends = simd_start_bitmap_64_digits_gpt2(v0, v1)
-        if ends == 0u64 { return (pos, n_out, 18446744073709551615u64) }
-        let k: u64 = 0u64
-        while ends != 0u64 && n_out < 960u64 {
-            while (ends & (ends - 1u64)) != 0u64 && n_out < 960u64 {
-                let k1 = std.u64.trailing_zeros(ends)
-                let e1 = ends & (ends - 1u64)
-                let k2 = std.u64.trailing_zeros(e1)
-                let len0 = k1 - k
-                let len1 = k2 - k1
-                if (len0 | len1) > 7u64 { break }
-                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let sk0 = sc[sl0]
-                let tv0 = sc[sl0 + 1u64]
-                let sk1 = sc[sl1]
-                let tv1 = sc[sl1 + 1u64]
-                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
-                dst[n_out] = tv0.to_u32()
-                dst[n_out + 1u64] = tv1.to_u32()
-                n_out += 2u64
-                k = k2
-                ends = e1 & (e1 - 1u64)
-            }
-            if ends == 0u64 || n_out >= 960u64 { break }
-            let next_k = std.u64.trailing_zeros(ends)
-            let len = next_k - k
-            if len <= 7u64 {
-                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
-                let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
-                let slot = idx << 1u64
-                let val: u64 = 0u64
-                if sc[slot] == ckey {
-                    val = sc[slot + 1u64]
-                } else if sc[slot + 2u64] == ckey {
-                    val = sc[slot + 3u64]
-                } else {
-                    let didx = (idx + 2u64) & c_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 1u64
-                        let dk = sc[dslot]
-                        if dk == ckey {
-                            val = sc[dslot + 1u64]
-                            found = true
-                            break
-                        }
-                        if dk == 0u64 { break }
-                        didx = (didx + 1u64) & c_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if val < 262144u64 {
-                    dst[n_out] = val.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = val >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (val >> 32u64) & 63u64
-                        let soff = val & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (val & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
-                            n_out += 3u64
-                        } else {
-                            n_out += 2u64
-                        }
-                    }
-                }
-            } else if len <= 15u64 {
-                let lo = std.bytes.load_u64_le(win, k)
-                let tail_len = len - 8u64
-                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
-                let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> m_shift) & m_mask
-                let slot = idx << 2u64
-                let mv0: u64 = 0u64
-                let mv1: u64 = 0u64
-                if mc[slot + 1u64] == hi && mc[slot] == lo {
-                    mv0 = mc[slot + 2u64]
-                    mv1 = mc[slot + 3u64]
-                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
-                    mv0 = mc[slot + 6u64]
-                    mv1 = mc[slot + 7u64]
-                } else {
-                    let didx = (idx + 2u64) & m_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 2u64
-                        let dhi = mc[dslot + 1u64]
-                        if dhi == hi && mc[dslot] == lo {
-                            mv0 = mc[dslot + 2u64]
-                            mv1 = mc[dslot + 3u64]
-                            found = true
-                            break
-                        }
-                        if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & m_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if mv0 < 262144u64 {
-                    dst[n_out] = mv0.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = mv0 >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (mv0 >> 32u64) & 63u64
-                        let soff = mv0 & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (mv0 & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
-                            if cnt >= 4u64 {
-                                dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
-                                if cnt >= 5u64 {
-                                    dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
-                                    if cnt >= 6u64 {
-                                        dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
-                                    }
-                                }
-                            }
-                        }
-                        n_out += cnt
-                    }
-                }
-            } else {
-                if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[c_salloc + len]
-                    if sval != 0u64 {
-                        if sval < 262144u64 {
-                            dst[n_out] = sval.to_u32()
-                            n_out += 1u64
-                        } else {
-                            let cnt = sval >> 54u64
-                            dst[n_out] = (sval & 262143u64).to_u32()
-                            dst[n_out + 1u64] = ((sval >> 18u64) & 262143u64).to_u32()
-                            if cnt >= 3u64 {
-                                dst[n_out + 2u64] = ((sval >> 36u64) & 262143u64).to_u32()
-                                n_out += 3u64
-                            } else {
-                                n_out += 2u64
-                            }
-                        }
-                        k = next_k
-                        ends = ends & (ends - 1u64)
-                        continue
-                    }
-                }
-                return (pos + k, n_out, pos + next_k)
-            }
-            k = next_k
-            ends = ends & (ends - 1u64)
+        let special = mask_64(
+            ((v0 & v_128) != v_zero) | bytes_in(v0, 11u8, 12u8) | (v0 == v_tab) | (v0 == v_apos),
+            ((v1 & v_128) != v_zero) | bytes_in(v1, 11u8, 12u8) | (v1 == v_tab) | (v1 == v_apos),
+        )
+        let m_high: u64 = 0u64
+        let m_tab: u64 = 0u64
+        let m_apos: u64 = 0u64
+        if special != 0u64 {
+            m_high = mask_64((v0 & v_128) != v_zero, (v1 & v_128) != v_zero)
+            m_tab = mask_64(v0 == v_tab, v1 == v_tab)
+            m_apos = mask_64(v0 == v_apos, v1 == v_apos)
         }
-        pos += k
+        let na_let: u64 = 0u64
+        let lead_2: u64 = 0u64
+        let lead_3: u64 = 0u64
+        let known = p_known
+        p_known = 0u64
+        if m_high != 0u64 {
+            let (l2, l3, p2, p3) = common_leads(win)
+            let both = l2 | l3 | p2 | p3
+            let three = l3 | p3
+            na_let = l2 | (l2 << 1u64) | l3 | (l3 << 1u64) | (l3 << 2u64) | p_na_let
+            known |= both | (both << 1u64) | (three << 2u64)
+            p_known = (both >> 63u64) | (three >> 62u64)
+            p_na_let = ((l2 | l3) >> 63u64) | (l3 >> 62u64)
+            lead_2 = p2
+            lead_3 = p3
+        }
+        let m_sp = mask_64(v0 == v_32, v1 == v_32)
+        let m_hs = m_sp | m_tab
+        let m_nl = mask_64((v0 == v_lf) | (v0 == v_cr), (v1 == v_lf) | (v1 == v_cr))
+        let hs_1 = (m_hs << 1u64) | p_hs
+        if ((special & ~(m_tab | m_apos | (m_high & known))) | (m_nl & hs_1)) != 0u64 { break }
+        let m_let = na_let | mask_64(bytes_in(v0 | v_32, 'a', 'z'), bytes_in(v1 | v_32, 'a', 'z'))
+        let m_dig = mask_64(bytes_in(v0, '0', '9'), bytes_in(v1, '0', '9'))
+        let m_ws = m_hs | m_nl
+        let m_oth = ~(m_let | m_dig | m_ws)
+        let sym_1 = ((m_oth | m_sp) << 1u64) | p_oth | p_sp
+        let first_o = m_oth & ~sym_1
+        let two = first_o & lead_2
+        let three = first_o & lead_3
+        let m_single = (first_o & ~(lead_2 | lead_3)) | (two << 1u64) | (three << 2u64) | p_single_in
+        p_single_in = (two >> 63u64) | (three >> 62u64)
+        let next_ws = if is_ascii_ws(win[64u64]) { 1u64 << 63u64 } else { 0u64 }
+        let cont_l = m_let & (((m_let | m_single) << 1u64) | hs_1 | p_let | p_single)
+        let cont_o = m_oth & sym_1
+        let cont_nl = m_nl & (sym_1 | (m_nl << 1u64) | p_nl)
+        let cont_sp = m_hs & hs_1 & ((m_ws >> 1u64) | next_ws)
+        let starts = (~(cont_l | cont_o | cont_nl | cont_sp) & ~p_drop) | p_add
+        p_drop = 0u64
+        p_add = 0u64
+        let ap = m_apos & (starts | first)
+        if ap != 0u64 {
+            // `'s|'t|'m|'d|'re|'ve|'ll`
+            let left = ap
+            while left != 0u64 {
+                let i = std.u64.trailing_zeros(left)
+                left &= left - 1u64
+                let a = win[i + 1u64] | 32u8
+                let b = win[i + 2u64] | 32u8
+                let len = if a == 's' || a == 't' || a == 'm' || a == 'd' {
+                    2u64
+                } else if (a == 'r' || a == 'v') && b == 'e' || a == 'l' && b == 'l' {
+                    3u64
+                } else {
+                    0u64
+                }
+                if len != 0u64 {
+                    let drop = (1u64 << (len - 1u64)) - 1u64
+                    let over = i + 1u64
+                    if over < 64u64 { starts &= ~(drop << over) }
+                    if i + len < 64u64 { starts |= 1u64 << (i + len) } else { p_add |= 1u64 << (i + len - 64u64) }
+                    if i + len > 64u64 { p_drop |= (1u64 << (i + len - 64u64)) - 1u64 }
+                }
+            }
+        }
+        first = 0u64
+        p_let = m_let >> 63u64
+        p_hs = m_hs >> 63u64
+        p_sp = m_sp >> 63u64
+        p_oth = m_oth >> 63u64
+        p_nl = m_nl >> 63u64
+        p_single = m_single >> 63u64
+        m = push_starts(starts, (base - origin).to_u32(), m, mut ends, bit_positions)
+        base += 64u64
     }
-    (pos, n_out, 0u64)
+    // Whitespace at the end may still be blanks before a newline.
+    while m > m0 && is_ascii_ws(data[origin + ends[m].to_u64()]) { m -= 1u64 }
+    (m, base)
 }
 
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_digits_gpt2_small(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_digits_gpt2_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_digits_gpt2_mid(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_digits_gpt2_body(data, start_pos, seg_end, sc, mc, lt, mut dst, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_digits_gpt2_wide(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_digits_gpt2_body(data, start_pos, seg_end, sc, mc, lt, mut dst, WIDE_CACHE_SHIFT, WIDE_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, WIDE_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_digits_gpt2_grown(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    let c_mask = ((sc.len() - 66u64) >> 1u64) - 1u64
-    let m_mask = ((mc.len() - 4u64) >> 2u64) - 1u64
-    encode_fast_run_digits_gpt2_body(data, start_pos, seg_end, sc, mc, lt, mut dst, std.u64.leading_zeros(c_mask), c_mask, std.u64.leading_zeros(m_mask), m_mask, scache_alloc(c_mask), mcache_alloc(m_mask))
-}
-
-@inline(always)
-fn encode_fast_run_digits_gpt2(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    if sc.len() == SCACHE_ALLOC + 64u64 && mc.len() == MCACHE_ALLOC {
-        encode_fast_run_digits_gpt2_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == MID_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_digits_gpt2_mid(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == WIDE_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_digits_gpt2_wide(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else {
-        encode_fast_run_digits_gpt2_grown(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    }
-}
-
-/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for GPT-2!
-/// Uses `scache`/`mcache` inline spill (`cnt == 7`) for all `len <= 15` (zero exits on 4..15-token pieces!)
-/// and SIMD pure-space / `\n + spaces` / `\n\n + spaces` emission.
+/// Finds pieces from `start` on: piece `i` is `ends[i]..ends[i + 1]`, counted from `start`. Returns their
+/// number, where the next one starts, and whether that one has to be NFC-normalized first.
 @inline(always)
 @overflow(wrap)
-fn encode_fast_run_gpt2_body(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    space_tok: u32,
-    lf_tok: u32,
-    lf2_tok: u32,
-    mut dst: [u32],
-    c_shift: u64,
-    c_mask: u64,
-    m_shift: u64,
-    m_mask: u64,
-    c_salloc: u64,
-    c_malloc: u64,
-) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
-        return (start_pos, 0u64, 0u64)
-    }
-    let limit = seg_end - 80u64
-    let pos = start_pos
-    let n_out: u64 = 0u64
-    while pos <= limit && n_out < 952u64 {
-        let win = data[pos..pos + 80u64]
+fn scan_pieces_body(kind: u8, data: [u8], start: u64, end: u64, check_nfc: bool, mut bound: u64, mut ends: [u32], bit_positions: [simd<u32, 8>]) -> (u64, u64, bool) {
+    let pos = start
+    let m: u64 = 0u64
+    if data.len() < PAD_LEN || end > data.len() || ends.len() < SCAN_PIECES + 16u64 || bit_positions.len() < 257u64 { return (0u64, pos, false) }
+    let last = data.len() - PAD_LEN
+    ends[0u64] = 0u32
+    // Where to try the block scanner next, and how far to skip when it finds nothing.
+    let blocks_from = pos
+    let back_off: u64 = 64u64
+    while pos < end && pos <= last && pos - start < MAX_SCAN && m <= SCAN_PIECES - 64u64 {
+        if kind == PRETOK_QWEN3 && pos >= blocks_from {
+            let (count, stop) = scan_blocks_qwen3(data, start, pos, end, m, mut ends, bit_positions)
+            back_off = if count > m { 64u64 } else if back_off < 1024u64 { back_off * 2u64 } else { back_off }
+            blocks_from = stop + back_off
+            if count > m {
+                m = count
+                pos = start + ends[m].to_u64()
+                continue
+            }
+        }
+        let win = data[pos..pos + 72u64]
         let v0 = std.simd.u8x32.load(win, 0u64)
         let v1 = std.simd.u8x32.load(win, 32u64)
-        let ends = simd_start_bitmap_64_gpt2(v0, v1)
-        if ends == 0u64 { return (pos, n_out, 18446744073709551615u64) }
-        let v_sp = std.simd.u8x32.splat(32u8)
-        let m_sp = std.simd.boolx32.bitmask(v0 == v_sp).to_u64()
-            | (std.simd.boolx32.bitmask(v1 == v_sp).to_u64() << 32u64)
-        let k: u64 = 0u64
-        while ends != 0u64 && n_out < 960u64 {
-            while (ends & (ends - 1u64)) != 0u64 && n_out < 960u64 {
-                let k1 = std.u64.trailing_zeros(ends)
-                let e1 = ends & (ends - 1u64)
-                let k2 = std.u64.trailing_zeros(e1)
-                let len0 = k1 - k
-                let len1 = k2 - k1
-                if (len0 | len1) > 7u64 { break }
-                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let sk0 = sc[sl0]
-                let tv0 = sc[sl0 + 1u64]
-                let sk1 = sc[sl1]
-                let tv1 = sc[sl1 + 1u64]
-                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
-                dst[n_out] = tv0.to_u32()
-                dst[n_out + 1u64] = tv1.to_u32()
-                n_out += 2u64
-                k = k2
-                ends = e1 & (e1 - 1u64)
-            }
-            if ends == 0u64 || n_out >= 960u64 { break }
-            let next_k = std.u64.trailing_zeros(ends)
-            let len = next_k - k
-            // GPT-2 has no multi-space token, so indentation is one token per space.
-            // Emit `spaces`, `\n + spaces` and `\n\n + spaces` with 8-wide stores.
-            if len >= 3u64 && space_tok != NO_TOKEN && n_out <= 952u64 {
-                let non_sp = ~(m_sp >> k) & ((1u64 << len) - 1u64)
-                if non_sp <= 3u64 {
-                    let cnt: u64 = 0u64
-                    let first = space_tok
-                    if non_sp == 1u64 && lf_tok != NO_TOKEN && win[k] == '\n' {
-                        cnt = len
-                        first = lf_tok
-                    } else if non_sp == 0u64 {
-                        cnt = len
-                    } else if non_sp == 3u64 && lf2_tok != NO_TOKEN && win[k] == '\n' && win[k + 1u64] == '\n' {
-                        cnt = len - 1u64
-                        first = lf2_tok
-                    }
-                    if cnt != 0u64 {
-                        let v_tok = std.simd.u32x8.splat(space_tok)
-                        // Always store 32 tokens: a loop on `cnt` mispredicts on nearly every line.
-                        std.simd.u32x8.store_slice(v_tok, mut dst, n_out)
-                        std.simd.u32x8.store_slice(v_tok, mut dst, n_out + 8u64)
-                        std.simd.u32x8.store_slice(v_tok, mut dst, n_out + 16u64)
-                        std.simd.u32x8.store_slice(v_tok, mut dst, n_out + 24u64)
-                        let si: u64 = 32u64
-                        while si < cnt {
-                            std.simd.u32x8.store_slice(v_tok, mut dst, n_out + si)
-                            si += 8u64
-                        }
-                        dst[n_out] = first
-                        n_out += cnt
-                        k = next_k
-                        ends = ends & (ends - 1u64)
-                        continue
-                    }
-                }
-            }
-            if len <= 7u64 {
-                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
-                let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
-                let slot = idx << 1u64
-                let val: u64 = 0u64
-                if sc[slot] == ckey {
-                    val = sc[slot + 1u64]
-                } else if sc[slot + 2u64] == ckey {
-                    val = sc[slot + 3u64]
-                } else {
-                    let didx = (idx + 2u64) & c_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 1u64
-                        let dk = sc[dslot]
-                        if dk == ckey {
-                            val = sc[dslot + 1u64]
-                            found = true
-                            break
-                        }
-                        if dk == 0u64 { break }
-                        didx = (didx + 1u64) & c_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if val < 262144u64 {
-                    dst[n_out] = val.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = val >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (val >> 32u64) & 63u64
-                        let soff = val & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (val & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
-                            n_out += 3u64
-                        } else {
-                            n_out += 2u64
-                        }
-                    }
-                }
-            } else if len <= 15u64 {
-                let lo = std.bytes.load_u64_le(win, k)
-                let tail_len = len - 8u64
-                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
-                let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> m_shift) & m_mask
-                let slot = idx << 2u64
-                let mv0: u64 = 0u64
-                let mv1: u64 = 0u64
-                if mc[slot + 1u64] == hi && mc[slot] == lo {
-                    mv0 = mc[slot + 2u64]
-                    mv1 = mc[slot + 3u64]
-                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
-                    mv0 = mc[slot + 6u64]
-                    mv1 = mc[slot + 7u64]
-                } else {
-                    let didx = (idx + 2u64) & m_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 2u64
-                        let dhi = mc[dslot + 1u64]
-                        if dhi == hi && mc[dslot] == lo {
-                            mv0 = mc[dslot + 2u64]
-                            mv1 = mc[dslot + 3u64]
-                            found = true
-                            break
-                        }
-                        if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & m_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if mv0 < 262144u64 {
-                    dst[n_out] = mv0.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = mv0 >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (mv0 >> 32u64) & 63u64
-                        let soff = mv0 & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (mv0 & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
-                            if cnt >= 4u64 {
-                                dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
-                                if cnt >= 5u64 {
-                                    dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
-                                    if cnt >= 6u64 {
-                                        dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
-                                    }
-                                }
-                            }
-                        }
-                        n_out += cnt
-                    }
-                }
-            } else {
-                return (pos + k, n_out, pos + next_k)
-            }
-            k = next_k
-            ends = ends & (ends - 1u64)
+        let rem = end - pos
+        let outside = if rem < 64u64 { 18446744073709551615u64 << rem } else { 0u64 }
+        let starts = if kind == PRETOK_QWEN3 {
+            simd_start_bitmap_64(win, v0, v1, outside)
+        } else if kind == PRETOK_LLAMA3 {
+            simd_start_bitmap_64_llama3(win, v0, v1, outside)
+        } else if kind == PRETOK_GPT2 {
+            simd_start_bitmap_64_gpt2(win, v0, v1, outside)
+        } else if kind == PRETOK_O200K {
+            simd_start_bitmap_64_o200k(v0, v1, outside)
+        } else if kind == PRETOK_DIGITS_GPT2 {
+            simd_start_bitmap_64_digits_gpt2(win, v0, v1, outside)
+        } else {
+            simd_start_bitmap_64_deepseek(v0, v1, outside)
         }
-        pos += k
-    }
-    (pos, n_out, 0u64)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_gpt2_small(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    space_tok: u32,
-    lf_tok: u32,
-    lf2_tok: u32,
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_gpt2_body(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst, CACHE_SHIFT, CACHE_MASK, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_gpt2_mid(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    space_tok: u32,
-    lf_tok: u32,
-    lf2_tok: u32,
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_gpt2_body(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_gpt2_wide(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    space_tok: u32,
-    lf_tok: u32,
-    lf2_tok: u32,
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_gpt2_body(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst, WIDE_CACHE_SHIFT, WIDE_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, WIDE_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_gpt2_grown(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    space_tok: u32,
-    lf_tok: u32,
-    lf2_tok: u32,
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    let c_mask = ((sc.len() - 66u64) >> 1u64) - 1u64
-    let m_mask = ((mc.len() - 4u64) >> 2u64) - 1u64
-    encode_fast_run_gpt2_body(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst, std.u64.leading_zeros(c_mask), c_mask, std.u64.leading_zeros(m_mask), m_mask, scache_alloc(c_mask), mcache_alloc(m_mask))
-}
-
-@inline(always)
-fn encode_fast_run_gpt2(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    space_tok: u32,
-    lf_tok: u32,
-    lf2_tok: u32,
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    if sc.len() == SCACHE_ALLOC + 64u64 && mc.len() == MCACHE_ALLOC {
-        encode_fast_run_gpt2_small(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
-    } else if sc.len() == MID_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_gpt2_mid(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
-    } else if sc.len() == WIDE_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_gpt2_wide(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
-    } else {
-        encode_fast_run_gpt2_grown(data, start_pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
-    }
-}
-
-/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for GPT-4o (o200k)!
-@inline(always)
-@overflow(wrap)
-fn encode_fast_run_o200k_body(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-    c_shift: u64,
-    c_mask: u64,
-    m_shift: u64,
-    m_mask: u64,
-    c_salloc: u64,
-    c_malloc: u64,
-) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
-        return (start_pos, 0u64, 0u64)
-    }
-    let limit = seg_end - 80u64
-    let pos = start_pos
-    let n_out: u64 = 0u64
-    while pos <= limit && n_out < 952u64 {
-        let win = data[pos..pos + 80u64]
-        let v0 = std.simd.u8x32.load(win, 0u64)
-        let v1 = std.simd.u8x32.load(win, 32u64)
-        let ends = simd_start_bitmap_64_o200k(v0, v1)
-        if ends == 0u64 { return (pos, n_out, 18446744073709551615u64) }
-        let k: u64 = 0u64
-        while ends != 0u64 && n_out < 960u64 {
-            while (ends & (ends - 1u64)) != 0u64 && n_out < 960u64 {
-                let k1 = std.u64.trailing_zeros(ends)
-                let e1 = ends & (ends - 1u64)
-                let k2 = std.u64.trailing_zeros(e1)
-                let len0 = k1 - k
-                let len1 = k2 - k1
-                if (len0 | len1) > 7u64 { break }
-                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let sk0 = sc[sl0]
-                let tv0 = sc[sl0 + 1u64]
-                let sk1 = sc[sl1]
-                let tv1 = sc[sl1 + 1u64]
-                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
-                dst[n_out] = tv0.to_u32()
-                dst[n_out + 1u64] = tv1.to_u32()
-                n_out += 2u64
-                k = k2
-                ends = e1 & (e1 - 1u64)
-            }
-            if ends == 0u64 || n_out >= 960u64 { break }
-            let next_k = std.u64.trailing_zeros(ends)
-            let len = next_k - k
-            if len <= 7u64 {
-                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
-                let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
-                let slot = idx << 1u64
-                let val: u64 = 0u64
-                if sc[slot] == ckey {
-                    val = sc[slot + 1u64]
-                } else if sc[slot + 2u64] == ckey {
-                    val = sc[slot + 3u64]
-                } else {
-                    let didx = (idx + 2u64) & c_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 1u64
-                        let dk = sc[dslot]
-                        if dk == ckey {
-                            val = sc[dslot + 1u64]
-                            found = true
-                            break
-                        }
-                        if dk == 0u64 { break }
-                        didx = (didx + 1u64) & c_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if val < 262144u64 {
-                    dst[n_out] = val.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = val >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (val >> 32u64) & 63u64
-                        let soff = val & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (val & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
-                            n_out += 3u64
-                        } else {
-                            n_out += 2u64
-                        }
-                    }
-                }
-            } else if len <= 15u64 {
-                let lo = std.bytes.load_u64_le(win, k)
-                let tail_len = len - 8u64
-                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
-                let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> m_shift) & m_mask
-                let slot = idx << 2u64
-                let mv0: u64 = 0u64
-                let mv1: u64 = 0u64
-                if mc[slot + 1u64] == hi && mc[slot] == lo {
-                    mv0 = mc[slot + 2u64]
-                    mv1 = mc[slot + 3u64]
-                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
-                    mv0 = mc[slot + 6u64]
-                    mv1 = mc[slot + 7u64]
-                } else {
-                    let didx = (idx + 2u64) & m_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 2u64
-                        let dhi = mc[dslot + 1u64]
-                        if dhi == hi && mc[dslot] == lo {
-                            mv0 = mc[dslot + 2u64]
-                            mv1 = mc[dslot + 3u64]
-                            found = true
-                            break
-                        }
-                        if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & m_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if mv0 < 262144u64 {
-                    dst[n_out] = mv0.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = mv0 >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (mv0 >> 32u64) & 63u64
-                        let soff = mv0 & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (mv0 & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
-                            if cnt >= 4u64 {
-                                dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
-                                if cnt >= 5u64 {
-                                    dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
-                                    if cnt >= 6u64 {
-                                        dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
-                                    }
-                                }
-                            }
-                        }
-                        n_out += cnt
-                    }
-                }
-            } else {
-                if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[c_salloc + len]
-                    if sval != 0u64 {
-                        if sval < 262144u64 {
-                            dst[n_out] = sval.to_u32()
-                            n_out += 1u64
-                        } else {
-                            let cnt = sval >> 54u64
-                            dst[n_out] = (sval & 262143u64).to_u32()
-                            dst[n_out + 1u64] = ((sval >> 18u64) & 262143u64).to_u32()
-                            if cnt >= 3u64 {
-                                dst[n_out + 2u64] = ((sval >> 36u64) & 262143u64).to_u32()
-                                n_out += 3u64
-                            } else {
-                                n_out += 2u64
-                            }
-                        }
-                        k = next_k
-                        ends = ends & (ends - 1u64)
-                        continue
-                    }
-                }
-                return (pos + k, n_out, pos + next_k)
-            }
-            k = next_k
-            ends = ends & (ends - 1u64)
+        if starts != 0u64 {
+            m = push_starts(starts, (pos - start).to_u32(), m, mut ends, bit_positions)
+            pos += 63u64 - std.u64.leading_zeros(starts)
+            continue
         }
-        pos += k
-    }
-    (pos, n_out, 0u64)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_o200k_small(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_o200k_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_o200k_mid(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_o200k_body(data, start_pos, seg_end, sc, mc, lt, mut dst, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_o200k_wide(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_o200k_body(data, start_pos, seg_end, sc, mc, lt, mut dst, WIDE_CACHE_SHIFT, WIDE_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, WIDE_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_o200k_grown(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    let c_mask = ((sc.len() - 66u64) >> 1u64) - 1u64
-    let m_mask = ((mc.len() - 4u64) >> 2u64) - 1u64
-    encode_fast_run_o200k_body(data, start_pos, seg_end, sc, mc, lt, mut dst, std.u64.leading_zeros(c_mask), c_mask, std.u64.leading_zeros(m_mask), m_mask, scache_alloc(c_mask), mcache_alloc(m_mask))
-}
-
-@inline(always)
-fn encode_fast_run_o200k(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    if sc.len() == SCACHE_ALLOC + 64u64 && mc.len() == MCACHE_ALLOC {
-        encode_fast_run_o200k_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == MID_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_o200k_mid(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == WIDE_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_o200k_wide(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else {
-        encode_fast_run_o200k_grown(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    }
-}
-
-/// Dedicated pure-LEAF zero-spill 2-wide AVX2 + cache runner for DeepSeek-V3!
-@inline(always)
-@overflow(wrap)
-fn encode_fast_run_deepseek_body(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-    c_shift: u64,
-    c_mask: u64,
-    m_shift: u64,
-    m_mask: u64,
-    c_salloc: u64,
-    c_malloc: u64,
-) -> (u64, u64, u64) {
-    if seg_end > data.len() || seg_end < 80u64 || sc.len() < c_salloc + 64u64 || mc.len() < c_malloc || dst.len() < 1024u64 {
-        return (start_pos, 0u64, 0u64)
-    }
-    let limit = seg_end - 80u64
-    let pos = start_pos
-    let n_out: u64 = 0u64
-    while pos <= limit && n_out < 952u64 {
-        let win = data[pos..pos + 80u64]
-        let v0 = std.simd.u8x32.load(win, 0u64)
-        let v1 = std.simd.u8x32.load(win, 32u64)
-        let ends = simd_start_bitmap_64_deepseek(v0, v1)
-        if ends == 0u64 { return (pos, n_out, 18446744073709551615u64) }
-        let k: u64 = 0u64
-        while ends != 0u64 && n_out < 960u64 {
-            while (ends & (ends - 1u64)) != 0u64 && n_out < 960u64 {
-                let k1 = std.u64.trailing_zeros(ends)
-                let e1 = ends & (ends - 1u64)
-                let k2 = std.u64.trailing_zeros(e1)
-                let len0 = k1 - k
-                let len1 = k2 - k1
-                if (len0 | len1) > 7u64 { break }
-                let ck0 = (len0 << 56u64) | (std.bytes.load_u64_le(win, k) & LEN_MASK[len0])
-                let sl0 = ((ck0.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let ck1 = (len1 << 56u64) | (std.bytes.load_u64_le(win, k1) & LEN_MASK[len1])
-                let sl1 = ((ck1.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask) << 1u64
-                let sk0 = sc[sl0]
-                let tv0 = sc[sl0 + 1u64]
-                let sk1 = sc[sl1]
-                let tv1 = sc[sl1 + 1u64]
-                if ((sk0 ^ ck0) | (sk1 ^ ck1) | ((tv0 | tv1) >> 18u64)) != 0u64 { break }
-                dst[n_out] = tv0.to_u32()
-                dst[n_out + 1u64] = tv1.to_u32()
-                n_out += 2u64
-                k = k2
-                ends = e1 & (e1 - 1u64)
-            }
-            if ends == 0u64 || n_out >= 960u64 { break }
-            let next_k = std.u64.trailing_zeros(ends)
-            let len = next_k - k
-            if len <= 7u64 {
-                let packed = std.bytes.load_u64_le(win, k) & LEN_MASK[len]
-                let ckey = (len << 56u64) | packed
-                let idx = (ckey.wrapping_mul(5871781006564002453u64) >> c_shift) & c_mask
-                let slot = idx << 1u64
-                let val: u64 = 0u64
-                if sc[slot] == ckey {
-                    val = sc[slot + 1u64]
-                } else if sc[slot + 2u64] == ckey {
-                    val = sc[slot + 3u64]
-                } else {
-                    let didx = (idx + 2u64) & c_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 1u64
-                        let dk = sc[dslot]
-                        if dk == ckey {
-                            val = sc[dslot + 1u64]
-                            found = true
-                            break
-                        }
-                        if dk == 0u64 { break }
-                        didx = (didx + 1u64) & c_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if val < 262144u64 {
-                    dst[n_out] = val.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = val >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (val >> 32u64) & 63u64
-                        let soff = val & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (val & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((val >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((val >> 36u64) & 262143u64).to_u32()
-                            n_out += 3u64
-                        } else {
-                            n_out += 2u64
-                        }
-                    }
-                }
-            } else if len <= 15u64 {
-                let lo = std.bytes.load_u64_le(win, k)
-                let tail_len = len - 8u64
-                let hi_raw = std.bytes.load_u64_le(win, k + 8u64) & LEN_MASK[tail_len]
-                let hi = (len << 56u64) | hi_raw
-                let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> m_shift) & m_mask
-                let slot = idx << 2u64
-                let mv0: u64 = 0u64
-                let mv1: u64 = 0u64
-                if mc[slot + 1u64] == hi && mc[slot] == lo {
-                    mv0 = mc[slot + 2u64]
-                    mv1 = mc[slot + 3u64]
-                } else if mc[slot + 5u64] == hi && mc[slot + 4u64] == lo {
-                    mv0 = mc[slot + 6u64]
-                    mv1 = mc[slot + 7u64]
-                } else {
-                    let didx = (idx + 2u64) & m_mask
-                    let found = false
-                    loop {
-                        let dslot = didx << 2u64
-                        let dhi = mc[dslot + 1u64]
-                        if dhi == hi && mc[dslot] == lo {
-                            mv0 = mc[dslot + 2u64]
-                            mv1 = mc[dslot + 3u64]
-                            found = true
-                            break
-                        }
-                        if dhi == 0u64 { break }
-                        didx = (didx + 1u64) & m_mask
-                    }
-                    if !found { return (pos + k, n_out, pos + next_k) }
-                }
-                if mv0 < 262144u64 {
-                    dst[n_out] = mv0.to_u32()
-                    n_out += 1u64
-                } else {
-                    let cnt = mv0 >> 54u64
-                    if cnt == 7u64 {
-                        let scnt = (mv0 >> 32u64) & 63u64
-                        let soff = mv0 & 4294967295u64
-                        for si in 0u64..scnt { dst[n_out + si] = lt[soff + si] }
-                        n_out += scnt
-                    } else {
-                        dst[n_out] = (mv0 & 262143u64).to_u32()
-                        dst[n_out + 1u64] = ((mv0 >> 18u64) & 262143u64).to_u32()
-                        if cnt >= 3u64 {
-                            dst[n_out + 2u64] = ((mv0 >> 36u64) & 262143u64).to_u32()
-                            if cnt >= 4u64 {
-                                dst[n_out + 3u64] = (mv1 & 262143u64).to_u32()
-                                if cnt >= 5u64 {
-                                    dst[n_out + 4u64] = ((mv1 >> 18u64) & 262143u64).to_u32()
-                                    if cnt >= 6u64 {
-                                        dst[n_out + 5u64] = ((mv1 >> 36u64) & 262143u64).to_u32()
-                                    }
-                                }
-                            }
-                        }
-                        n_out += cnt
-                    }
-                }
+        // A character that needs the Unicode tables, or a run longer than the window.
+        loop {
+            let e = if kind == PRETOK_QWEN3 {
+                next_piece_scalar(data, pos, end)
+            } else if kind == PRETOK_LLAMA3 {
+                next_piece_llama3(data, pos, end)
+            } else if kind == PRETOK_GPT2 {
+                next_piece_gpt2(data, pos, end)
+            } else if kind == PRETOK_O200K {
+                next_piece_o200k(data, pos, end)
+            } else if kind == PRETOK_DIGITS_GPT2 {
+                next_piece_digits_gpt2(data, pos, end)
             } else {
-                if len < 64u64 && all_spaces(v0, v1, k, len) {
-                    let sval = sc[c_salloc + len]
-                    if sval != 0u64 {
-                        if sval < 262144u64 {
-                            dst[n_out] = sval.to_u32()
-                            n_out += 1u64
-                        } else {
-                            let cnt = sval >> 54u64
-                            dst[n_out] = (sval & 262143u64).to_u32()
-                            dst[n_out + 1u64] = ((sval >> 18u64) & 262143u64).to_u32()
-                            if cnt >= 3u64 {
-                                dst[n_out + 2u64] = ((sval >> 36u64) & 262143u64).to_u32()
-                                n_out += 3u64
-                            } else {
-                                n_out += 2u64
-                            }
-                        }
-                        k = next_k
-                        ends = ends & (ends - 1u64)
-                        continue
-                    }
-                }
-                return (pos + k, n_out, pos + next_k)
+                next_piece_deepseek(data, pos, end, mut bound)
             }
-            k = next_k
-            ends = ends & (ends - 1u64)
+            if check_nfc && piece_needs_nfc(data, pos, e) { return (m, pos, true) }
+            // A piece without a cache key is returned alone, as no pieces but a later start.
+            if !has_key(data, pos, e - pos) { return (m, if m == 0u64 { e } else { pos }, false) }
+            m += 1u64
+            // Only the last piece can end past 32 bits, and `pos` says where.
+            ends[m] = if e - start < 4294967295u64 { (e - start).to_u32() } else { 4294967295u32 }
+            pos = e
+            if pos >= end || pos > last || pos - start >= MAX_SCAN || m >= SCAN_PIECES || data[pos] < 128u8 || kind != PRETOK_O200K && kind != PRETOK_DEEPSEEK_V3 { break }
         }
-        pos += k
     }
-    (pos, n_out, 0u64)
+    (m, pos, false)
 }
 
 @inline(never)
-@overflow(wrap)
-fn encode_fast_run_deepseek_small(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_deepseek_body(data, start_pos, seg_end, sc, mc, lt, mut dst, CACHE_SHIFT, CACHE_MASK, CACHE_SHIFT, CACHE_MASK, SCACHE_ALLOC, MCACHE_ALLOC)
+fn scan_pieces(kind: u8, data: [u8], start: u64, end: u64, check_nfc: bool, mut bound: u64, mut ends: [u32], bit_positions: [simd<u32, 8>]) -> (u64, u64, bool) {
+    // Constant kinds compile to a scanner each.
+    if kind == PRETOK_QWEN3 { return scan_pieces_body(PRETOK_QWEN3, data, start, end, check_nfc, mut bound, mut ends, bit_positions) }
+    if kind == PRETOK_LLAMA3 { return scan_pieces_body(PRETOK_LLAMA3, data, start, end, check_nfc, mut bound, mut ends, bit_positions) }
+    if kind == PRETOK_GPT2 { return scan_pieces_body(PRETOK_GPT2, data, start, end, check_nfc, mut bound, mut ends, bit_positions) }
+    if kind == PRETOK_O200K { return scan_pieces_body(PRETOK_O200K, data, start, end, check_nfc, mut bound, mut ends, bit_positions) }
+    if kind == PRETOK_DIGITS_GPT2 { return scan_pieces_body(PRETOK_DIGITS_GPT2, data, start, end, check_nfc, mut bound, mut ends, bit_positions) }
+    scan_pieces_body(PRETOK_DEEPSEEK_V3, data, start, end, check_nfc, mut bound, mut ends, bit_positions)
 }
 
+/// Finds a batch of pieces, looks them up, and repeats. With `check_nfc` it returns `true` at the first
+/// piece that has to be NFC-normalized, leaving `out` partly written.
 @inline(never)
 @overflow(wrap)
-fn encode_fast_run_deepseek_mid(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_deepseek_body(data, start_pos, seg_end, sc, mc, lt, mut dst, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, MID_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_deepseek_wide(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    encode_fast_run_deepseek_body(data, start_pos, seg_end, sc, mc, lt, mut dst, WIDE_CACHE_SHIFT, WIDE_CACHE_MASK, MID_CACHE_SHIFT, MID_CACHE_MASK, WIDE_SCACHE_ALLOC, MID_MCACHE_ALLOC)
-}
-
-@inline(never)
-@overflow(wrap)
-fn encode_fast_run_deepseek_grown(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    let c_mask = ((sc.len() - 66u64) >> 1u64) - 1u64
-    let m_mask = ((mc.len() - 4u64) >> 2u64) - 1u64
-    encode_fast_run_deepseek_body(data, start_pos, seg_end, sc, mc, lt, mut dst, std.u64.leading_zeros(c_mask), c_mask, std.u64.leading_zeros(m_mask), m_mask, scache_alloc(c_mask), mcache_alloc(m_mask))
-}
-
-@inline(always)
-fn encode_fast_run_deepseek(
-    data: [u8],
-    start_pos: u64,
-    seg_end: u64,
-    sc: [u64],
-    mc: [u64],
-    lt: [u32],
-    mut dst: [u32],
-) -> (u64, u64, u64) {
-    if sc.len() == SCACHE_ALLOC + 64u64 && mc.len() == MCACHE_ALLOC {
-        encode_fast_run_deepseek_small(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == MID_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_deepseek_mid(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else if sc.len() == WIDE_SCACHE_ALLOC + 64u64 && mc.len() == MID_MCACHE_ALLOC {
-        encode_fast_run_deepseek_wide(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    } else {
-        encode_fast_run_deepseek_grown(data, start_pos, seg_end, sc, mc, lt, mut dst)
-    }
-}
-
-/// 64-byte AVX2 + 2-wide pipelined cache runner for GPT-2, GPT-4o, and DeepSeek-V3!
-@inline(never)
-@overflow(wrap)
-fn encode_seg_variant_sess(
-    variant: u8,
+fn encode_seg_sess(
+    kind: u8,
     tok: Tokenizer,
     data: [u8],
     seg_start: u64,
     seg_end: u64,
+    check_nfc: bool,
     mut sess: Session,
     mut out: Vec<u32>,
-) {
-    if seg_end > data.len() || sess.scache.len() < SCACHE_ALLOC + 64u64 || sess.mcache.len() < MCACHE_ALLOC || sess.chunk_out.len() < 1024u64 {
-        return
-    }
-    let dst_buf = std.mem.take(mut sess.chunk_out)
-    if dst_buf.len() < 1024u64 {
-        sess.chunk_out = move dst_buf
-        return
-    }
-    let space_tok = if variant == 2u8 && tok.two_byte[(32u64 << 8u64) | 32u64] == NO_TOKEN {
-        tok.single_byte[32u64]
-    } else {
-        NO_TOKEN
-    }
-    let lf_tok = if space_tok != NO_TOKEN && tok.two_byte[(10u64 << 8u64) | 32u64] == NO_TOKEN {
-        tok.single_byte[10u64]
-    } else {
-        NO_TOKEN
-    }
-    let lf2_cand = if lf_tok != NO_TOKEN && tok.rank_is_id {
-        tok.two_byte[(10u64 << 8u64) | 10u64]
-    } else {
-        NO_TOKEN
-    }
-    let lf2_tok = if lf2_cand != NO_TOKEN && pair_lookup_dyn(tok.pair_table, tok.pair_mask, tok.pair_shift, lf2_cand, space_tok) == NO_TOKEN {
-        lf2_cand
-    } else {
-        NO_TOKEN
-    }
-    let ds_bound: u64 = 0u64
+) -> bool {
     let pos = seg_start
-    let use_fast = tok.vocab_size <= 262144u64
-    while use_fast && pos + 80u64 <= seg_end {
-        let sc = sess.scache.view_of()
-        let mc = sess.mcache.view_of()
-        let lt = sess.l_toks.view_of()
-        let dst = dst_buf.view_of_mut()
-        let (new_pos, n_out, miss_end) = if variant == 2u8 {
-            encode_fast_run_gpt2(data, pos, seg_end, sc, mc, lt, space_tok, lf_tok, lf2_tok, mut dst)
-        } else if variant == 3u8 {
-            encode_fast_run_o200k(data, pos, seg_end, sc, mc, lt, mut dst)
-        } else if variant == 5u8 {
-            encode_fast_run_digits_gpt2(data, pos, seg_end, sc, mc, lt, mut dst)
-        } else {
-            encode_fast_run_deepseek(data, pos, seg_end, sc, mc, lt, mut dst)
-        }
-        if n_out > 0u64 {
+    if pos + PAD_LEN <= data.len() {
+        let (stop, nfc) = encode_run_sess(kind, tok, data, pos, seg_end, check_nfc, mut sess, mut out)
+        if nfc { return true }
+        pos = stop
+    }
+    if pos >= seg_end { return false }
+    let pad = std.mem.take(mut sess.pad)
+    pad.items.copy_from_slice(0u64, data, pos, seg_end - pos)
+    let (_, nfc) = encode_run_sess(kind, tok, pad, 0u64, seg_end - pos, check_nfc, mut sess, mut out)
+    sess.pad = move pad
+    nfc
+}
+
+@inline(always)
+@overflow(wrap)
+fn encode_run_sess(
+    kind: u8,
+    tok: Tokenizer,
+    data: [u8],
+    start: u64,
+    end: u64,
+    check_nfc: bool,
+    mut sess: Session,
+    mut out: Vec<u32>,
+) -> (u64, bool) {
+    let pos = start
+    let last = data.len() - PAD_LEN
+    let bound: u64 = 0u64
+    let ends = std.mem.take(mut sess.ends)
+    let dst = std.mem.take(mut sess.chunk_out)
+    let nfc = false
+    while pos < end && pos <= last && !nfc {
+        let ev = ends.view_of_mut()
+        let (count, next, bad) = scan_pieces(kind, data, pos, end, check_nfc, mut bound, mut ev, sess.bit_positions)
+        nfc = bad
+        let from = pos
+        pos = next
+        let seen = data[from..data.len()]
+        if count == 0u64 && next > from { encode_piece_sess_ool(tok, data, from, next, mut sess, mut out) }
+        let i: u64 = 0u64
+        while i < count {
+            let dv = dst.view_of_mut()
+            let (stop, n) = lookup_pieces(seen, ends, i, count, sess, mut dv)
             let used = out.len()
-            out.items.reserve(n_out)
-            out.items.copy_from_slice(used, dst, 0u64, n_out)
-        }
-        pos = new_pos
-        if miss_end == 18446744073709551615u64 {
-            if variant == 2u8 {
-                let end = next_piece_gpt2(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            } else if variant == 3u8 {
-                let end = next_piece_o200k(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            } else if variant == 5u8 {
-                let end = next_piece_digits_gpt2(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            } else {
-                // DeepSeek-V3: consume one non-SIMD token (digit run, CJK run, or single step3 match/unmatched)
-                let (cp, cl) = decode_utf8_cp(data, pos, seg_end)
-                if unicode_gc(cp) == GC_N {
-                    let end = scan_uni_numbers(data, pos + cl, seg_end, 3u64)
-                    encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                    pos = end
-                } else if is_ds_cjk(cp) {
-                    let end = pos + cl
-                    while end < seg_end {
-                        let (cp2, cl2) = decode_utf8_cp(data, end, seg_end)
-                        if !is_ds_cjk(cp2) { break }
-                        end += cl2
-                    }
-                    encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                    pos = end
-                } else {
-                    // Find boundary of next digit or CJK so step3 never crosses Stage 1/2 boundaries!
-                    // The boundary stays valid until passed, so reuse it: rescanning per piece is quadratic.
-                    if pos >= ds_bound {
-                        ds_bound = pos + cl
-                        while ds_bound < seg_end {
-                            let (cp2, cl2) = decode_utf8_cp(data, ds_bound, seg_end)
-                            if unicode_gc(cp2) == GC_N || is_ds_cjk(cp2) { break }
-                            ds_bound += cl2
-                        }
-                    }
-                    let sub_end = ds_bound
-                    let m_end = match_ds_step3(data, pos, sub_end)
-                    if m_end > pos {
-                        encode_piece_sess_ool(tok, data, pos, m_end, mut sess, mut out)
-                        pos = m_end
-                    } else {
-                        // Unmatched gap up to next match/digit/CJK
-                        let gp = pos + cl
-                        while gp < sub_end {
-                            if match_ds_step3(data, gp, sub_end) > gp { break }
-                            let (_, gcl) = decode_utf8_cp(data, gp, sub_end)
-                            gp += gcl
-                        }
-                        encode_piece_sess_ool(tok, data, pos, gp, mut sess, mut out)
-                        pos = gp
-                    }
-                }
+            out.items.reserve(n)
+            out.items.copy_from_slice(used, dst, 0u64, n)
+            i = stop
+            if i < count && n <= CHUNK_FULL {
+                let piece_end = if i + 1u64 == count { next } else { from + ends[i + 1u64].to_u64() }
+                encode_piece_sess_ool(tok, data, from + ends[i].to_u64(), piece_end, mut sess, mut out)
+                i += 1u64
             }
-        } else if miss_end != 0u64 {
-            if miss_end - pos > 15u64 {
-                encode_long_piece(tok, data, pos, miss_end, mut sess, mut out)
-            } else {
-                encode_piece_sess_ool(tok, data, pos, miss_end, mut sess, mut out)
-            }
-            pos = miss_end
         }
     }
-    sess.chunk_out = move dst_buf
-    if pos < seg_end {
-        if variant == 2u8 {
-            while pos < seg_end {
-                let end = next_piece_gpt2(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            }
-        } else if variant == 3u8 {
-            while pos < seg_end {
-                let end = next_piece_o200k(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            }
-        } else if variant == 5u8 {
-            while pos < seg_end {
-                let end = next_piece_digits_gpt2(data, pos, seg_end)
-                encode_piece_sess_ool(tok, data, pos, end, mut sess, mut out)
-                pos = end
-            }
-        } else {
-            encode_seg_deepseek_sess(tok, data, pos, seg_end, mut sess, mut out)
-        }
-    }
+    sess.ends = move ends
+    sess.chunk_out = move dst
+    (pos, nfc)
 }
 
 /// Fast SIMD check whether slice contains literal `▁` (`0xE2 0x96 0x81`, NOT arrows/dashes!).
@@ -3736,10 +2073,6 @@ fn has_meta_u2581_simd(data: [u8], start: u64, end: u64) -> bool {
     false
 }
 
-/// Zero-copy direct-on-ASCII space-word encoder for SentencePiece models (Mistral v3 & Gemma 2)!
-/// Splits directly on `' '` (and `'\n'` when `can_split_lf`) WITHOUT allocating or copying `norm_buf`!
-/// Caches `"▁" + word` under the raw ASCII `word` bytes (bit 62 = has_leading_space), saving 3 bytes/word
-/// so ~85% of words fit directly in 16,384-slot `scache` instead of spilling to `mcache`/`lcache`!
 @inline(never)
 @overflow(wrap)
 fn encode_meta_raw_miss(
@@ -3748,48 +2081,14 @@ fn encode_meta_raw_miss(
     wstart: u64,
     wlen: u64,
     lead_sp: u64,
-    is_short: bool,
-    ckey: u64,
+    slot: u64,
     lo: u64,
     hi: u64,
-    idx0: u64,
     mut sess: Session,
     mut out: Vec<u32>,
 ) {
-    let can_cache = tok.vocab_size <= 262144u64
-    let idx = idx0
-    if is_short && can_cache {
-        let sc = sess.scache.view_of()
-        if sc.len() >= SCACHE_ALLOC {
-            loop {
-                let slot = idx << 1u64
-                let k = sc[slot]
-                if k == ckey {
-                    emit_sval(sc[slot + 1u64], sess.l_toks, mut out)
-                    return
-                }
-                if k == 0u64 { break }
-                idx = (idx + 1u64) & sess.c_mask
-            }
-        }
-    } else if !is_short && can_cache {
-        let mc = sess.mcache.view_of()
-        if mc.len() >= MCACHE_ALLOC {
-            loop {
-                let slot = idx << 2u64
-                let slot_hi = mc[slot + 1u64]
-                if slot_hi == hi && mc[slot] == lo {
-                    emit_packed6(mc[slot + 2u64], mc[slot + 3u64], sess.l_toks, mut out)
-                    return
-                }
-                if slot_hi == 0u64 { break }
-                idx = (idx + 1u64) & sess.m_mask
-            }
-        }
-    }
     let nb = std.mem.take(mut sess.norm_buf)
     nb.clear()
-    nb.reserve(lead_sp * 3u64 + wlen + 8u64)
     for _ in 0u64..lead_sp {
         nb.push(226u8)
         nb.push(150u8)
@@ -3801,40 +2100,8 @@ fn encode_meta_raw_miss(
     let pairs = sess.s_pairs.view_of_mut()
     encode_piece_general(tok, nb, 0u64, nb.len(), mut ids, mut pairs, mut out)
     sess.norm_buf = move nb
-    let cnt = out.len() - before
-    if can_cache {
-        if is_short {
-            if cnt == 1u64 {
-                scache_insert(mut sess, idx, ckey, out[before].to_u64())
-            } else if cnt >= 2u64 && cnt <= 3u64 {
-                let v = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
-                if cnt == 3u64 { v |= out[before + 2u64].to_u64() << 36u64 }
-                scache_insert(mut sess, idx, ckey, v)
-            } else if cnt > 3u64 {
-                let sv = spill_pack_val(mut sess, out, before, cnt)
-                if sv != 0u64 {
-                    scache_insert(mut sess, idx, ckey, sv)
-                }
-            }
-        } else {
-            if cnt == 1u64 {
-                mcache_insert(mut sess, idx, lo, hi, out[before].to_u64(), 0u64)
-            } else if cnt >= 2u64 && cnt <= 6u64 {
-                let v0 = (cnt << 54u64) | out[before].to_u64() | (out[before + 1u64].to_u64() << 18u64)
-                let v1: u64 = 0u64
-                if cnt >= 3u64 { v0 |= out[before + 2u64].to_u64() << 36u64 }
-                if cnt >= 4u64 { v1 |= out[before + 3u64].to_u64() }
-                if cnt >= 5u64 { v1 |= out[before + 4u64].to_u64() << 18u64 }
-                if cnt == 6u64 { v1 |= out[before + 5u64].to_u64() << 36u64 }
-                mcache_insert(mut sess, idx, lo, hi, v0, v1)
-            } else if cnt > 6u64 {
-                let sv = spill_pack_val(mut sess, out, before, cnt)
-                if sv != 0u64 {
-                    mcache_insert(mut sess, idx, lo, hi, sv, 0u64)
-                }
-            }
-        }
-    }
+    sess.pcache_store(slot, lo, hi, out, before)
+    sess.recycle_if_full()
 }
 
 @inline(always)
@@ -3849,40 +2116,16 @@ fn emit_raw_meta_word(
     mut out: Vec<u32>,
 ) {
     if lead_sp == 0u64 && wlen == 0u64 { return }
-    if lead_sp <= 1u64 && wlen >= 1u64 && wlen <= 7u64 && tok.vocab_size <= 262144u64 {
-        let packed = pack_le_small(data, wstart, wlen)
-        let ckey = (1u64 << 63u64) | (lead_sp << 62u64) | (wlen << 56u64) | packed
-        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> sess.c_shift) & sess.c_mask
-        let slot = idx << 1u64
-        if sess.scache[slot] == ckey {
-            emit_sval(sess.scache[slot + 1u64], sess.l_toks, mut out)
+    if lead_sp <= 1u64 && wlen >= 1u64 && wlen <= 15u64 && has_key(data, wstart, wlen) {
+        // Cached under the raw word, with flags to keep it apart from pieces that spell out `▁`.
+        let (lo, hi_raw) = piece_key(data, wstart, wlen)
+        let hi = hi_raw ^ (1u64 << 63u64) ^ (lead_sp << 62u64)
+        let (found, slot) = pcache_find(sess.pcache, lo, hi, sess.p_shift)
+        if found {
+            pcache_emit(sess.pcache, slot, sess.l_toks, mut out)
             return
         }
-        if sess.scache[slot + 2u64] == ckey {
-            emit_sval(sess.scache[slot + 3u64], sess.l_toks, mut out)
-            return
-        }
-        encode_meta_raw_miss(tok, data, wstart, wlen, lead_sp, true, ckey, 0u64, 0u64, idx, mut sess, mut out)
-        sess.recycle_if_full()
-        return
-    }
-    if lead_sp <= 1u64 && wlen >= 8u64 && wlen <= 15u64 && tok.vocab_size <= 262144u64 {
-        let lo = std.bytes.load_u64_le(data, wstart)
-        let tail_len = wlen - 8u64
-        let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(data, wstart + 8u64, tail_len) }
-        let hi = (1u64 << 63u64) | (lead_sp << 62u64) | (wlen << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.m_shift) & sess.m_mask
-        let slot = idx << 2u64
-        if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
-            emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], sess.l_toks, mut out)
-            return
-        }
-        if sess.mcache[slot + 5u64] == hi && sess.mcache[slot + 4u64] == lo {
-            emit_packed6(sess.mcache[slot + 6u64], sess.mcache[slot + 7u64], sess.l_toks, mut out)
-            return
-        }
-        encode_meta_raw_miss(tok, data, wstart, wlen, lead_sp, false, 0u64, lo, hi, idx, mut sess, mut out)
-        sess.recycle_if_full()
+        encode_meta_raw_miss(tok, data, wstart, wlen, lead_sp, slot, lo, hi, mut sess, mut out)
         return
     }
     // Fallback for multi-space prefix or long words (> 15 raw bytes) -> build in norm_buf and hit lcache/scache!
@@ -3966,56 +2209,10 @@ fn encode_split_ascii_meta_sess(
     }
 }
 
-/// Fast inline-cached piece emit for SentencePiece `▁`-split words (Mistral v3, Gemma 2)!
+
 @inline(always)
-@overflow(wrap)
-fn emit_meta_piece_fast(
-    tok: Tokenizer,
-    data: [u8],
-    start: u64,
-    end: u64,
-    mut sess: Session,
-    mut out: Vec<u32>,
-) {
-    let len = end - start
-    if len == 0u64 { return }
-    if len <= 7u64 {
-        let packed = pack_le_small(data, start, len)
-        let ckey = (len << 56u64) | packed
-        let idx = (ckey.wrapping_mul(5871781006564002453u64) >> sess.c_shift) & sess.c_mask
-        let slot = idx << 1u64
-        if sess.scache[slot] == ckey {
-            emit_sval(sess.scache[slot + 1u64], sess.l_toks, mut out)
-            return
-        }
-        if sess.scache[slot + 2u64] == ckey {
-            emit_sval(sess.scache[slot + 3u64], sess.l_toks, mut out)
-            return
-        }
-        encode_short_slow(tok, data, start, len, packed, ckey, idx, mut sess, mut out)
-        sess.recycle_if_full()
-        return
-    }
-    if len <= 15u64 {
-        let lo = std.bytes.load_u64_le(data, start)
-        let tail_len = len - 8u64
-        let hi_raw = if tail_len == 0u64 { 0u64 } else { pack_le_small(data, start + 8u64, tail_len) }
-        let hi = (len << 56u64) | hi_raw
-        let idx = ((lo.wrapping_mul(5871781006564002453u64) ^ hi).wrapping_mul(11400714819323198485u64) >> sess.m_shift) & sess.m_mask
-        let slot = idx << 2u64
-        if sess.mcache[slot + 1u64] == hi && sess.mcache[slot] == lo {
-            emit_packed6(sess.mcache[slot + 2u64], sess.mcache[slot + 3u64], sess.l_toks, mut out)
-            return
-        }
-        if sess.mcache[slot + 5u64] == hi && sess.mcache[slot + 4u64] == lo {
-            emit_packed6(sess.mcache[slot + 6u64], sess.mcache[slot + 7u64], sess.l_toks, mut out)
-            return
-        }
-        encode_med_slow(tok, data, start, len, lo, hi, idx, mut sess, mut out)
-        sess.recycle_if_full()
-        return
-    }
-    encode_long_piece(tok, data, start, end, mut sess, mut out)
+fn emit_meta_piece_fast(tok: Tokenizer, data: [u8], start: u64, end: u64, mut sess: Session, mut out: Vec<u32>) {
+    encode_piece_sess_ool(tok, data, start, end, mut sess, mut out)
 }
 
 @inline(never)
@@ -4120,28 +2317,8 @@ fn encode_pretok_sess(
 ) {
     if seg_start >= seg_end { return }
     let pm = tok.pretok_mode
-    if pm == PRETOK_QWEN3 {
-        let _ = encode_seg_simd_sess(tok, data, seg_start, seg_end, false, mut sess, mut out)
-        return
-    }
-    if pm == PRETOK_LLAMA3 {
-        encode_seg_llama3_sess(tok, data, seg_start, seg_end, mut sess, mut out)
-        return
-    }
-    if pm == PRETOK_GPT2 {
-        encode_seg_variant_sess(2u8, tok, data, seg_start, seg_end, mut sess, mut out)
-        return
-    }
-    if pm == PRETOK_O200K {
-        encode_seg_variant_sess(3u8, tok, data, seg_start, seg_end, mut sess, mut out)
-        return
-    }
-    if pm == PRETOK_DEEPSEEK_V3 {
-        encode_seg_variant_sess(4u8, tok, data, seg_start, seg_end, mut sess, mut out)
-        return
-    }
-    if pm == PRETOK_DIGITS_GPT2 {
-        encode_seg_variant_sess(5u8, tok, data, seg_start, seg_end, mut sess, mut out)
+    if pm == PRETOK_QWEN3 || pm == PRETOK_LLAMA3 || pm == PRETOK_GPT2 || pm == PRETOK_O200K || pm == PRETOK_DEEPSEEK_V3 || pm == PRETOK_DIGITS_GPT2 {
+        let _ = encode_seg_sess(pm, tok, data, seg_start, seg_end, false, mut sess, mut out)
         return
     }
     if pm == PRETOK_GEMMA2 {
@@ -4343,7 +2520,8 @@ fn match_added_bucket(bucket: [AddedToken], data: [u8], pos: u64, n: u64) -> (u3
     for i in 0u64..m {
         let pat = bucket[i].bytes.view_of()
         let plen = pat.len()
-        if plen <= rem && std.bytes.eq(data[pos..pos + plen], pat) {
+        if plen <= rem && plen > 0u64 && data[pos + plen - 1u64] == pat[plen - 1u64]
+            && std.bytes.eq(data[pos..pos + plen], pat) {
             return (bucket[i].id, plen)
         }
     }
@@ -4688,10 +2866,10 @@ fn dispatch_block_sess(
     // Zero-overhead Qwen3 V20 fast path: inline NFC check inside AVX2 loop!
     if nm == NORM_NFC && tok.pretok_mode == PRETOK_QWEN3 && tok.added_norm.fast_mode == ADDED_EMPTY {
         let saved = out.len()
-        if encode_seg_simd_sess(tok, data, seg_start, seg_end, true, mut sess, mut out) {
+        if encode_seg_sess(PRETOK_QWEN3, tok, data, seg_start, seg_end, true, mut sess, mut out) {
             out.truncate(saved)
             let norm = nfc_normalize(data[seg_start..seg_end])
-            let _ = encode_seg_simd_sess(tok, norm, 0u64, norm.len(), false, mut sess, mut out)
+            let _ = encode_seg_sess(PRETOK_QWEN3, tok, norm, 0u64, norm.len(), false, mut sess, mut out)
         }
         return
     }
